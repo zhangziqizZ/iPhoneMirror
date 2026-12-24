@@ -32,7 +32,7 @@
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
-        "icon": "$media:icon",
+        "icon": "$media:app_icon",
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
@@ -185,7 +185,7 @@
         "name": "DriverExtAbility",
         "srcEntry": "./ets/driverextensionability/DriverExtAbility.ets",
         "description": "$string:DriverExtAbility_desc",
-        "icon": "$media:icon",
+        "icon": "$media:app_icon",
         "label": "$string:DriverExtAbility_label",
         "type": "driver",
         // exported 必须是 true：绑定本驱动的是扩展外设管理服务（SA 5110，跑在
