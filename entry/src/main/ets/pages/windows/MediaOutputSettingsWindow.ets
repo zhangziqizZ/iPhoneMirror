@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // MediaOutputSettingsWindow.ets —— 子窗口 11/20：输出设置（录制 / 直播推流 / 虚拟摄像头）
 //
 // 逐项对照上游 src/App/Windows/MediaOutputSettingsWindow.xaml（236 行）
@@ -154,7 +156,7 @@ import {
 import {
   TEXT, MUTED_TEXT, CARD, BORDER, BORDER_SOFT, CONTROL_FILL, PANEL_ALT, DISABLED_OPACITY,
 } from '../../common/Theme';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_media_output';
 const DOMAIN: number = 0x0100;
@@ -349,7 +351,7 @@ export function open_media_output_settings(ctx: common.Context, previewOnly: boo
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: '输出设置',              // Strings: MediaOutputTitle
+    title: t_key('MediaOutputTitle'),              // Strings: MediaOutputTitle
     width: 560,
     height: 660,
     resizable: true,                // ResizeMode="CanResize"
@@ -748,7 +750,7 @@ struct MediaOutputSettingsWindow {
   record_card() {
     Column() {
       // TextBlock RecordDescription：Muted 12 Wrap
-      Text('点击后立即开始录制当前投屏画面。结束录制并完成 MP4 封装后，再选择保存位置和文件名。')
+      Text(t_key('RecordingSaveHint'))
         .fontSize(12)
         .fontColor(MUTED_TEXT)
         .width('100%');
@@ -791,7 +793,7 @@ struct MediaOutputSettingsWindow {
       .alignItems(VerticalAlign.Center);
 
       PrimaryButton({
-        label: '开始录制',                 // Strings: StartRecording
+        label: t_key('StartRecording'),                 // Strings: StartRecording
         on_action: (): void => { this.on_start_recording(); },
       })
         .margin({ top: 16 });
@@ -819,7 +821,7 @@ struct MediaOutputSettingsWindow {
   @Builder
   stream_card() {
     Column() {
-      Text('通过 RTMP、SRT 或 WebRTC WHIP 端点发送当前投屏画面。')
+      Text(t_key('StreamConnectionSection'))
         .fontSize(12)
         .fontColor(MUTED_TEXT)
         .width('100%');
@@ -866,7 +868,7 @@ struct MediaOutputSettingsWindow {
         (value: string): void => { this.streamBitrateText = value; });
 
       PrimaryButton({
-        label: '开始直播推流',             // Strings: StartStreaming
+        label: t_key('StartStreaming'),             // Strings: StartStreaming
         on_action: (): void => { this.on_start_streaming(); },
       })
         .margin({ top: 16 });
@@ -894,7 +896,7 @@ struct MediaOutputSettingsWindow {
   @Builder
   vcam_card() {
     Column() {
-      Text('将当前投屏画面注册为会议和录制软件可选择的摄像头设备。')
+      Text(t_key('VirtualCameraUseHint'))
         .fontSize(12)
         .fontColor(MUTED_TEXT)
         .width('100%');
@@ -952,7 +954,7 @@ struct MediaOutputSettingsWindow {
 
       if (this.vcStartVisible) {
         PrimaryButton({
-          label: '启动虚拟摄像头',         // Strings: StartVirtualCamera
+          label: t_key('StartVirtualCamera'),         // Strings: StartVirtualCamera
           on_action: (): void => { this.on_start_virtual_camera(); },
         })
           .margin({ top: 16 });
@@ -960,7 +962,7 @@ struct MediaOutputSettingsWindow {
 
       if (this.vcUninstallVisible) {
         ToolButton({
-          label: '卸载虚拟摄像头组件',     // Strings: UninstallVirtualCamera
+          label: t_key('UninstallVirtualCamera'),     // Strings: UninstallVirtualCamera
           on_action: (): void => { this.on_uninstall_virtual_camera(); },
         })
           .width('100%')
@@ -1034,7 +1036,7 @@ struct MediaOutputSettingsWindow {
       Column().width(8);
 
       ToolButton({
-        label: '停止输出',                 // Strings: StopMediaOutput
+        label: t_key('StopMediaOutput'),                 // Strings: StopMediaOutput
         minButtonWidth: 110,
         actionEnabled: this.canStop,
         on_action: (): void => { this.on_stop(); },
@@ -1049,7 +1051,7 @@ struct MediaOutputSettingsWindow {
     Column() {
       SubWindowShell({
         windowName: WINDOW_NAME,
-        title: '输出设置',                  // Strings: MediaOutputTitle
+        title: t_key('MediaOutputTitle'),                  // Strings: MediaOutputTitle
         subtitle: this.selectedName,        // {Binding SelectedName}
         gap: SUBWINDOW_ROW_GAP,             // 行 1 = 16
         hasNotice: true,                    // 表头第三行（能力文案）挪到这，字号仍是 10

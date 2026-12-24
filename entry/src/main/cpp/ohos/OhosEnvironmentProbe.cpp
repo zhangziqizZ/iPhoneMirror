@@ -104,7 +104,12 @@ int try_read_config(std::uint64_t device_id, int& failure_code) noexcept {
     for (std::uint8_t index = 0; index < 2; ++index) {
         UsbDdkConfigDescriptor* config = nullptr;
         const int code = OH_Usb_GetConfigDescriptor(device_id, index, &config);
-        if (config != nullptr) {
+        // ★ 只认「返回码成功 + 出参非空」。GetConfigDescriptor 失败时 SDK 可能
+        //   把出参写成已释放/无效的指针，此时 free 就是野指针释放（SEGV_MAPERR）。
+        //   失败分支刻意不碰出参：宁可漏一次探测，也不冒进程崩溃的风险。
+        //   本函数跑在 getEnvironment() 的主线程 NAPI 路径上，且只有插线后
+        //   首次枚举到 Apple 设备才会走到 —— 正是首次放通 ACL 后新暴露的路径。
+        if (code == 0 && config != nullptr) {
             OH_Usb_FreeConfigDescriptor(config);
             return static_cast<int>(index);
         }

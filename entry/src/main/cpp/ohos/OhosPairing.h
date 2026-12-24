@@ -118,4 +118,20 @@ enum class PairingOutcome {
 // 发起 —— 若 fd 已配对成功，设备侧已有记录，DDK 的 Pair 会静默成功。
 [[nodiscard]] bool fd_pairing_active() noexcept;
 
+// 只读探测设备元数据（型号 / 系统版本 / 设备名 / 设备类），**不发起配对**。
+//
+// ★ 为什么需要这条独立通道 ★
+//   元数据探测原本只有一个入口：配对成功后调 probe_lockdown_metadata()。
+//   配上「配对成功 ⇒ paired=true ⇒ 之后不再发起配对」的早退门控之后，
+//   就形成了闭环 —— 配对成功过一次，设备信息就永远停在「—」。
+//   （2026-11-11 的提速把探测用的「逐个带 Key 的 GetValue」换成了
+//     「不带 Key 的整字典 GetValue」，真机上读不到，闭环就锁死了。）
+//
+// 这条通道让「已经信任、但还没读到设备信息」可以独立重试：
+//   * 走**独立的** mux 实例（不复用配对那条隧道），避免两条请求互相偷报文；
+//   * 已经拿到型号就立即返回 true，不做无用往返；
+//   * 尝试次数封顶（MaxMetadataAttempts），设备不应答时不会无限刷 USB 往返；
+//   * 阻塞（最长几秒），必须放到后台线程调用。
+[[nodiscard]] bool probe_device_metadata_fd(int fd);
+
 } // namespace iPhoneMirror::ohos

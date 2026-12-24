@@ -41,19 +41,30 @@ export class DdkPermissionGrant {
  * 用同步接口：异步版本会让"界面已经画完、结果还没回来"变成一个窗口期，
  * 而这一步恰恰是用来排除歧义的，不能自己再引入一段不确定。
  */
+let cachedTokenId: number = -1;
+let permCacheMs: number = 0;
+let permCacheValue: DdkPermissionGrant | null = null;
+
 export function check_ddk_usb_permission(): DdkPermissionGrant {
+  // 结果缓存 10s：权限状态运行期极少变化，避免每 2s 在 UI 线程做权限 IPC。
+  if (permCacheValue !== null && Date.now() - permCacheMs < 10000) {
+    return permCacheValue;
+  }
   const result: DdkPermissionGrant = new DdkPermissionGrant();
 
-  let tokenId: number = -1;
-  try {
-    const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
-      bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
-    tokenId = info.appInfo.accessTokenId;
-  } catch (error) {
-    const failure: BusinessError = error as BusinessError;
-    result.summary = `取不到自身 accessTokenId（${failure.code}）：${failure.message}`;
-    hilog.warn(DOMAIN, TAG, 'getBundleInfoForSelfSync 失败 code=%{public}d', failure.code);
-    return result;
+  let tokenId: number = cachedTokenId;
+  if (tokenId < 0) {
+    try {
+      const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+      tokenId = info.appInfo.accessTokenId;
+      cachedTokenId = tokenId;
+      } catch (error) {
+      const failure: BusinessError = error as BusinessError;
+      result.summary = `取不到自身 accessTokenId（${failure.code}）：${failure.message}`;
+      hilog.warn(DOMAIN, TAG, 'getBundleInfoForSelfSync 失败 code=%{public}d', failure.code);
+      return result;
+    }
   }
 
   try {
@@ -66,6 +77,8 @@ export function check_ddk_usb_permission(): DdkPermissionGrant {
       ? 'ohos.permission.ACCESS_DDK_USB 已授予，DDK 初始化若仍失败就不是权限问题'
       : 'ohos.permission.ACCESS_DDK_USB 未授予：它必须在签名 profile 的 '
         + 'allowed-acls 里放行才生效（改 module.json5 不够）';
+    permCacheValue = result;
+    permCacheMs = Date.now();
   } catch (error) {
     const failure: BusinessError = error as BusinessError;
     result.summary = `权限状态查询失败（${failure.code}）：${failure.message}`;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { BluetoothHidPeripheral } from './BluetoothHidPeripheral';
 import { BusinessError } from '@ohos.base';
 import { t } from './i18n';

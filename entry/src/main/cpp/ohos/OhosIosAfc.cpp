@@ -811,6 +811,13 @@ bool OhosIosAfc::read_file(const std::string& path, std::int64_t max_bytes,
         std::ignore = afc_roundtrip(AfcOpFileClose, close_payload, ignore);
     };
 
+    bool handle_closed = false;
+    auto close_handle_once = [&](void) {
+        if (handle_closed) return;
+        close_handle();
+        handle_closed = true;
+    };
+
     std::int64_t remaining = info.size;
     while (remaining > 0) {
         const std::uint64_t want = static_cast<std::uint64_t>(
@@ -821,14 +828,31 @@ bool OhosIosAfc::read_file(const std::string& path, std::int64_t max_bytes,
         put_u64le(read_payload, want);
         std::vector<std::uint8_t> chunk;
         if (!afc_roundtrip(AfcOpFileRead, read_payload, chunk)) {
-            close_handle();
+            close_handle_once();
+            return false;
+        }
+        // 校验块长：设备不应返回超过请求大小的数据
+        if (chunk.size() > want) {
+            note(std::format("设备返回的块长异常（请求 {}，收到 {}）",
+                want, chunk.size()));
+            close_handle_once();
             return false;
         }
         out.insert(out.end(), chunk.begin(), chunk.end());
         remaining -= static_cast<std::int64_t>(chunk.size());
-        if (chunk.empty()) break;    // 设备提前给完了（大小估算偏差）
+        if (chunk.empty()) {
+            note("设备提前结束（返回的块为空）");
+            break;    // 设备提前给完了（大小估算偏差）
+        }
     }
-    close_handle();
+    // 校验总读取量与文件大小一致
+    if (out.size() != static_cast<std::size_t>(info.size)) {
+        note(std::format("读取量与文件大小不一致（预期 {}，实际 {}）",
+            info.size, out.size()));
+        close_handle_once();
+        return false;
+    }
+    close_handle_once();
     return true;
 }
 

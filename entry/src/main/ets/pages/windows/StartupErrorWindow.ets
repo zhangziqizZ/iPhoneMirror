@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // StartupErrorWindow.ets —— 子窗口：启动错误
 //
 // 逐项对照上游 src/App/Windows/StartupErrorWindow.xaml（66 行）
@@ -53,7 +55,7 @@
 //   FileNotFoundException 任一在异常链上）：
 //     「无法加载程序所需的原生组件。请重新安装最新的完整安装包；详细诊断已写入下方日志。」
 //   其它：
-//     「iPhoneMirror 启动时遇到错误。详细诊断已写入下方日志。」
+//     「Mirract 启动时遇到错误。详细诊断已写入下方日志。」
 //   原版按 LocalizationService.StartupCultureName 选 zh-HK / zh-CN / en-US；
 //   鸿蒙侧固定走 zh-CN 一支（本工程只还原简体）。
 //
@@ -93,7 +95,7 @@ import {
 } from '../../common/SubWindow';
 import { MUTED_TEXT, TEXT } from '../../common/Theme';
 import { FluentSymbol } from '../../common/FluentIcon';
-import { t } from '../../common/i18n';
+import { t , t_key } from '../../common/i18n';
 
 const TAG: string = 'im_startup_error';
 const DOMAIN: number = 0x0100;
@@ -111,18 +113,18 @@ export const ARG_KEY_LOG_PATH: string = 'im.startupError.logPath';
 export const ARG_KEY_NATIVE_LOAD_FAILURE: string = 'im.startupError.nativeLoadFailure';
 
 /** Strings（逐键标注）。 */
-const S_TITLE = (): string => t('iPhoneMirror');                    // 原版硬编码的 Title，不是资源键
-const S_HEADING = (): string => t('iPhoneMirror 无法启动');// StartupErrorHeading
-const S_LOG_LABEL = (): string => t('诊断日志');// StartupErrorLogLabel
-const S_DETAILS = (): string => t('错误详情');// StartupErrorDetails
-const S_OPEN_LOG = (): string => t('打开日志位置');// StartupErrorOpenLog
+const S_TITLE = (): string => t('Mirract');                    // 原版硬编码的 Title，不是资源键
+const S_HEADING = (): string => t(t_key('StartupErrorHeading'));// StartupErrorHeading
+const S_LOG_LABEL = (): string => t_key('StartupErrorLogLabel');// StartupErrorLogLabel
+const S_DETAILS = (): string => t_key('StartupErrorDetails');// StartupErrorDetails
+const S_OPEN_LOG = (): string => t_key('StartupErrorOpenLog');// StartupErrorOpenLog
 const S_CLOSE = (): string => t('关闭');// StartupErrorClose
 
 /** StartupDiagnostics.UserMessage 的 zh-CN 两支（原文）。 */
 const S_SUMMARY_NATIVE: string =
   '无法加载程序所需的原生组件。请重新安装最新的完整安装包；详细诊断已写入下方日志。';
 const S_SUMMARY_GENERIC: string =
-  'iPhoneMirror 启动时遇到错误。详细诊断已写入下方日志。';
+  'Mirract 启动时遇到错误。详细诊断已写入下方日志。';
 
 /** 平台替换 3：点击「打开日志位置」后的确切原因。 */
 const S_OPEN_LOG_REASON: string =

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // KeyboardMapping.ets —— 键盘映射数据模型与校验
 //
 // 逐项对照上游：

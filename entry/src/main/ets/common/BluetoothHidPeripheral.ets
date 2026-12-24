@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { ble, constant, connection } from '@kit.ConnectivityKit';
 import { abilityAccessCtrl, bundleManager, PermissionRequestResult, Permissions } from '@kit.AbilityKit';
 import { BusinessError } from '@ohos.base';

@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 
 namespace iPhoneMirror::coremedia {
@@ -41,6 +40,26 @@ Chunk read_chunk(std::span<const std::uint8_t> bytes, std::size_t& offset) {
         .payload = bytes.subspan(offset + 8, length - 8),
     };
     offset += length;
+    return result;
+}
+
+std::optional<std::uint32_t> parse_display_rotation(std::span<const std::uint8_t> bytes) {
+    std::optional<std::uint32_t> result;
+    std::size_t offset{};
+    while (offset < bytes.size()) {
+        const auto pair = read_chunk(bytes, offset);
+        if (pair.magic != quicktime::fourcc('k', 'e', 'y', 'v')) continue;
+        std::size_t position{};
+        const auto key = read_chunk(pair.payload, position);
+        if (key.magic != quicktime::fourcc('i', 'd', 'x', 'k') || key.payload.size() != 2 ||
+            key.payload[0] != 29 || key.payload[1] != 0) continue;
+        const auto value = read_chunk(pair.payload, position);
+        if (position == pair.payload.size() && value.magic == quicktime::fourcc('n', 'm', 'b', 'v') &&
+            value.payload.size() == 5 && value.payload[0] == 3) {
+            const auto rotation = u32le(value.payload.data() + 1);
+            if (rotation <= 7) result = rotation;
+        }
+    }
     return result;
 }
 
@@ -88,26 +107,6 @@ void parse_avcc(FormatDescription& format) {
         format.decoder_configuration_record.assign(config.begin(), config.begin() + static_cast<std::ptrdiff_t>(offset));
         return;
     }
-}
-
-std::optional<std::uint32_t> parse_display_rotation(std::span<const std::uint8_t> bytes) {
-    std::optional<std::uint32_t> result;
-    std::size_t offset{};
-    while (offset < bytes.size()) {
-        const auto pair = read_chunk(bytes, offset);
-        if (pair.magic != quicktime::fourcc('k', 'e', 'y', 'v')) continue;
-        std::size_t position{};
-        const auto key = read_chunk(pair.payload, position);
-        if (key.magic != quicktime::fourcc('i', 'd', 'x', 'k') || key.payload.size() != 2 ||
-            key.payload[0] != 29 || key.payload[1] != 0) continue;
-        const auto value = read_chunk(pair.payload, position);
-        if (position == pair.payload.size() && value.magic == quicktime::fourcc('n', 'm', 'b', 'v') &&
-            value.payload.size() == 5 && value.payload[0] == 3) {
-            const auto rotation = u32le(value.payload.data() + 1);
-            if (rotation <= 7) result = rotation;
-        }
-    }
-    return result;
 }
 
 void parse_hvcc(FormatDescription& format) {

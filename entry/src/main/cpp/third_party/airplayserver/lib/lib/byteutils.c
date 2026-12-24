@@ -32,7 +32,7 @@ uint64_t byteutils_get_long(unsigned char* b, int offset) {
 
 //s -> us
 uint64_t ntptopts(uint64_t ntp) {
-    return (((ntp >> 32) & 0xffffffff)* 1000000) + ((ntp & 0xffffffff) * 1000 * 1000 / INT_32_MAX) ;
+    return (((ntp >> 32) & 0xffffffffULL) * 1000000ULL) + (((ntp & 0xffffffffULL) * 1000000ULL) / 4294967296ULL) ;
 }
 
 uint64_t byteutils_read_int(unsigned char* b, int offset) {
@@ -40,7 +40,7 @@ uint64_t byteutils_read_int(unsigned char* b, int offset) {
 }
 //s->us
 uint64_t byteutils_read_timeStamp(unsigned char* b, int offset) {
-    return (byteutils_read_int(b, offset) * 1000000) + ((byteutils_read_int(b, offset + 4) * 1000000) / INT_32_MAX);
+    return (byteutils_read_int(b, offset) * 1000000) + (((byteutils_read_int(b, offset + 4) * 1000000ULL)) / 4294967296ULL);
 }
 // us time to ntp
 void byteutils_put_timeStamp(unsigned char* b, int offset, uint64_t time) {
@@ -132,7 +132,9 @@ clock_gettime(int X, struct timespec* tv)
 #endif // WIN32
 
 uint64_t now_us() {
+    /* 墙上时钟（自 1970 起的微秒），供 byteutils_put_timeStamp 转标准 NTP 时间。
+     * 原实现误用进程 CPU 时间且乘了 10000000（10 倍于微秒），导致 NTP 应答秒数落在 1900 年附近。 */
     struct timespec time;
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time);
-    return (uint64_t)time.tv_sec * 10000000L + (uint64_t)(time.tv_nsec / 1000);
+    clock_gettime(CLOCK_REALTIME, &time);
+    return (uint64_t)time.tv_sec * 1000000ULL + (uint64_t)(time.tv_nsec / 1000);
 }

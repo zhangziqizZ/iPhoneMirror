@@ -17,6 +17,16 @@ enum class UsbConfigurationRestoreAction {
     Complete,
 };
 
+// Before a stream was claimed, the helper's interface arrival alone is not
+// evidence of either state. Wait for the exact parent's live configuration.
+[[nodiscard]] constexpr UsbConfigurationObservation unclaimed_usb_observation(
+    bool parent_started, unsigned active, unsigned expected, bool management_ready) noexcept {
+    if (!parent_started || !active) return UsbConfigurationObservation::Missing;
+    if (expected != 0 && active == expected) return UsbConfigurationObservation::QuickTime;
+    if (active == 3 && management_ready) return UsbConfigurationObservation::Normal;
+    return UsbConfigurationObservation::Missing;
+}
+
 [[nodiscard]] inline UsbConfigurationObservation
 stabilize_normal_configuration_observation(
     bool normal, unsigned int consecutive_normal_observations) noexcept {
@@ -39,11 +49,36 @@ stabilize_normal_configuration_observation(
     return transition_seen && !normal_stack_present && parent_present;
 }
 
+// Some iPhones keep both normal PnP children started while the hub still
+// reports the session's QuickTime configuration. A descriptor alone is not
+// sufficient: only accept the live configuration of the exact USB parent.
+[[nodiscard]] constexpr bool has_residual_quicktime_configuration(
+    bool parent_started, bool mux_present, unsigned active, unsigned expected) noexcept {
+    return parent_started && !mux_present && expected != 0 && active == expected;
+}
+
 struct UsbConfigurationCandidateEvidence {
     bool serial_matches{};
     bool serial_available{};
     bool quicktime{};
 };
+
+[[nodiscard]] constexpr bool should_reconnect_normal_usb_device(
+    bool restore_confirmed, bool configuration_known, unsigned configuration,
+    bool management_stack_present, bool exact_usbmux_present) noexcept {
+    return !restore_confirmed && configuration_known && configuration == 3 &&
+        management_stack_present && !exact_usbmux_present;
+}
+
+// Only an explicitly accepted first cycle may be followed by a second.
+// A missing management service or an incomplete PnP transition is not proof
+// that the original device is stranded in the normal configuration.
+[[nodiscard]] constexpr bool can_retry_normal_usb_reconnect(
+    unsigned accepted_cycles, bool complete_stack, unsigned configuration,
+    unsigned consecutive_confirmed_absences) noexcept {
+    return accepted_cycles == 1 && complete_stack && configuration == 3 &&
+        consecutive_confirmed_absences >= 2;
+}
 
 [[nodiscard]] inline UsbConfigurationObservation
 classify_libusb0_configuration_observation(

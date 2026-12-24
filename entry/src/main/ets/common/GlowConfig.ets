@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { MUTED_TEXT, WARNING, SUCCESS, ERROR, ACCENT } from './Theme';
 import { GLOW_ENABLED_KEY, GLOW_STRENGTH_KEY, GLOW_DEGRADED_KEY } from './WindowServices';
 

@@ -10,6 +10,7 @@
     "pages/windows/FileManagerWindow",
     "pages/windows/AppPromptWindow",
     "pages/windows/AboutWindow",
+    "pages/windows/LicenseWindow",
     "pages/windows/UpdateWindow",
     "pages/windows/StartupErrorWindow",
     "pages/windows/InstanceConflictWindow",
@@ -26,6 +27,22 @@
     "pages/windows/FirstRunSetupWindow",
     "pages/windows/KeyboardMappingEditorWindow",
     "pages/windows/KeyboardMappingWindow",
-    "pages/windows/WindowStyleSettingsWindow"
+    "pages/windows/WindowStyleSettingsWindow",
+    "pages/windows/DeviceTrustWindow",
+    "pages/windows/DeveloperDetailsWindow",
+    "pages/windows/ComponentDownloadWindow",
+    "pages/windows/ControlInputModeInfoWindow",
+    "pages/windows/IpaSigningProfilesWindow",
+    "pages/windows/OcrWorkflowWindow",
+    "pages/windows/PreviewFileTransferWindow",
+    "pages/windows/PreviewIpaActionWindow",
+    "pages/windows/PreviewIpaInstallWindow",
+    "pages/windows/PreviewToolbarSettingsWindow",
+    "pages/windows/ProjectionProtocolInfoWindow",
+    "pages/windows/ReverseControlStatusWindow",
+    "pages/windows/TextInputWindow",
+    "pages/windows/TransferWindow",
+    "pages/windows/TrayPanelWindow",
+    "pages/windows/WorkflowSwipeWindow"
   ]
 }

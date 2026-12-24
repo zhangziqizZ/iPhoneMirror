@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // 注意：WantAgent 类型是 @kit.AbilityKit 的顶层导出，不是 wantAgent.WantAgent；
 // wantAgent 命名空间里也没有 ActionType / getWantAgentSync（那是别的 API 版本）。
 // 本文件按 BackgroundKeepAlive.ets 里已验证可编译的写法来构造通知点击行为。
@@ -19,7 +21,8 @@ export class TrayManager {
   private context: common.UIAbilityContext | null = null;
   private windowStage: window.WindowStage | null = null;
   private trayAvailable: boolean = false;
-  private windowVisible: boolean = true;
+  private initialized: boolean = false;
+  private consecutivePublishFailures: number = 0;
   private lastCaptureState: number = 0;
 
   static shared(): TrayManager {
@@ -30,6 +33,10 @@ export class TrayManager {
   }
 
   initialize(context: common.UIAbilityContext, windowStage: window.WindowStage): boolean {
+    if (this.initialized) {
+      hilog.info(0x0000, TAG, '托盘已初始化，跳过重复调用');
+      return this.trayAvailable;
+    }
     this.context = context;
     this.windowStage = windowStage;
     try {
@@ -40,6 +47,7 @@ export class TrayManager {
         hilog.warn(0x0000, TAG, '托盘通知发布失败：%{public}s', error.message);
       });
       this.trayAvailable = true;
+      this.initialized = true;
       AppStorage.setOrCreate(TRAY_AVAILABLE_KEY, true);
       hilog.info(0x0000, TAG, '托盘初始化成功（通知替代方案）');
       return true;
@@ -56,7 +64,11 @@ export class TrayManager {
     if (!this.trayAvailable) return;
     if (captureState === this.lastCaptureState) return;
     this.lastCaptureState = captureState;
-    this.publishTrayNotification(captureState).catch((error: BusinessError): void => {
+    this.publishTrayNotification(captureState).then((success: boolean): void => {
+      if (!success) {
+        hilog.warn(0x0000, TAG, '托盘状态更新失败');
+      }
+    }).catch((error: BusinessError): void => {
       hilog.warn(0x0000, TAG, '托盘状态更新失败：%{public}s', error.message);
     });
   }
@@ -65,20 +77,20 @@ export class TrayManager {
     switch (captureState) {
       case 0:
       case 6:
-        return 'iPhoneMirror — 等待设备';
+        return 'Mirract — 等待设备';
       case 1:
-        return 'iPhoneMirror — 正在启用';
+        return 'Mirract — 正在启用';
       case 2:
       case 3:
-        return 'iPhoneMirror — 等待设备';
+        return 'Mirract — 等待设备';
       case 4:
-        return 'iPhoneMirror — 正在投屏';
+        return 'Mirract — 正在投屏';
       case 5:
-        return 'iPhoneMirror — 正在停止';
+        return 'Mirract — 正在停止';
       case 7:
-        return 'iPhoneMirror — 投屏异常';
+        return 'Mirract — 投屏异常';
       default:
-        return 'iPhoneMirror';
+        return 'Mirract';
     }
   }
 
@@ -89,10 +101,12 @@ export class TrayManager {
    * 当前 SDK 的 notificationManager 没有 NotificationFlags 枚举，所以不再设置
    * notificationFlags；常驻效果由投屏期间持续刷新该通知来近似。
    */
-  private async publishTrayNotification(captureState: number): Promise<void> {
-    if (this.context === null) return;
+  private async publishTrayNotification(captureState: number): Promise<boolean> {
+    if (this.context === null) {
+      return false;
+    }
 
-    const title: string = 'iPhoneMirror';
+    const title: string = 'Mirract';
     const text: string = this.tooltipText(captureState);
 
     let agent: WantAgent;
@@ -111,7 +125,12 @@ export class TrayManager {
     } catch (error) {
       const failure = error as BusinessError;
       hilog.warn(0x0000, TAG, '构造托盘通知 WantAgent 失败：%{public}s', failure.message);
-      return;
+      this.consecutivePublishFailures++;
+      if (this.consecutivePublishFailures >= 3) {
+        hilog.warn(0x0000, TAG, '连续发布失败 3 次，降级处理');
+        this.updateTrayAvailability(false);
+      }
+      return false;
     }
 
     const request: notificationManager.NotificationRequest = {
@@ -128,14 +147,22 @@ export class TrayManager {
 
     try {
       await notificationManager.publish(request);
+      this.consecutivePublishFailures = 0;
+      return true;
     } catch (error) {
       const failure = error as BusinessError;
       hilog.warn(0x0000, TAG, '发布托盘通知失败：%{public}s', failure.message);
+      this.consecutivePublishFailures++;
+      if (this.consecutivePublishFailures >= 3) {
+        hilog.warn(0x0000, TAG, '连续发布失败 3 次，降级处理');
+        this.updateTrayAvailability(false);
+      }
+      return false;
     }
   }
 
   toggleWindowVisibility(): void {
-    if (this.windowVisible) {
+    if (WindowVisibilityController.shared().isVisible()) {
       this.hideMainWindow();
     } else {
       this.showMainWindow();
@@ -145,7 +172,6 @@ export class TrayManager {
   hideMainWindow(): boolean {
     const hidden: boolean = WindowVisibilityController.shared().hideToTray();
     if (hidden) {
-      this.windowVisible = false;
       hilog.info(0x0000, TAG, '主窗口已隐藏');
     }
     return hidden;
@@ -154,7 +180,6 @@ export class TrayManager {
   showMainWindow(): boolean {
     const shown: boolean = WindowVisibilityController.shared().showFromTray();
     if (shown) {
-      this.windowVisible = true;
       hilog.info(0x0000, TAG, '主窗口已恢复显示');
     }
     return shown;
@@ -174,6 +199,14 @@ export class TrayManager {
     } catch (error) {
       const failure = error as BusinessError;
       hilog.warn(0x0000, TAG, '移除托盘通知失败：%{public}s', failure.message);
+    }
+  }
+
+  updateTrayAvailability(ok: boolean): void {
+    this.trayAvailable = ok;
+    AppStorage.setOrCreate(TRAY_AVAILABLE_KEY, ok);
+    if (!ok) {
+      hilog.warn(0x0000, TAG, '托盘可用性已降级为 false');
     }
   }
 

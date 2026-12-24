@@ -40,6 +40,7 @@
 #include <chrono>
 #include <cstdint>
 #include <format>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -56,6 +57,25 @@ constexpr auto PairRetryInterval = std::chrono::milliseconds(1200);
 // 单次读设备的超时。弹窗期间设备不一定会回数据（它在等用户点），所以
 // 读超时不能太长，否则"用户还没点"会被误判成链路断了。
 constexpr int PairReadTimeoutMs = 2000;
+
+// ── 进程内配对材料缓存 ──
+// generate_pairing_material 要跑两次 OH_CryptoAsymKeyGenerator_Generate
+//（根 CA + 主机各一组 RSA-2048），移动设备上单次可达数百毫秒～数秒。
+// 心跳每 2 秒发起一轮配对；配对记录没保存成功时每轮都会重算，用户看到的
+// 就是「插线很久才弹信任框」。以设备公钥原文为键，换设备自动失效。
+struct CachedPairing {
+    std::mutex mutex;
+    std::vector<std::uint8_t> device_key;
+    pki::PairingMaterial material;
+    pki::Certificate root;
+    pki::Certificate host;
+    pki::Certificate device;
+    bool valid{false};
+};
+CachedPairing& cached_pairing() {
+    static CachedPairing value;
+    return value;
+}
 
 // 设备答复里的错误串 → 配对结果。
 PairingOutcome outcome_for_error(std::string_view error) {
@@ -194,13 +214,20 @@ bool take_lockdown_frame(std::vector<std::uint8_t>& buffer,
 // 这里只处理"一问一答"。Pair 请求的等待用户重试在调用方做，因为那需要
 // 跨越多轮"发-等-再发"。
 bool lockdown_exchange(OhosUsbMux& mux, std::vector<std::uint8_t>& buffer,
-    const plist::Value& request, plist::Value& response) {
+    const plist::Value& request, plist::Value& response,
+    int timeout_ms = 5000) {
+    // ★ 每次请求开头清空残留 ★
+    // 上一次请求超时/被拒时，buffer 里可能留着半帧或迟到的响应。若不清，
+    // 下面的 take_lockdown_frame 会把它当成**本次**的响应，后续
+    // ProductVersion / WiFiAddress / Pair 全部错位 —— 表现为「配不上、
+    // 投不了屏」。短超时（元数据探测 800ms）让这个窗口格外容易命中。
+    buffer.clear();
     const std::string xml = plist::to_xml(request);
     const auto frame = frame_lockdown_request(xml);
     if (mux.send(frame) != static_cast<int>(frame.size())) return false;
 
     const auto deadline = std::chrono::steady_clock::now() +
-        std::chrono::seconds(5);
+        std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 5000);
     for (;;) {
         std::string payload;
         if (take_lockdown_frame(buffer, payload)) {
@@ -213,8 +240,11 @@ bool lockdown_exchange(OhosUsbMux& mux, std::vector<std::uint8_t>& buffer,
             }
             return true;
         }
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        const auto chunk = mux.receive(PairReadTimeoutMs);
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) return false;
+        const auto chunk = mux.receive(static_cast<int>(
+            std::min<std::int64_t>(left, PairReadTimeoutMs)));
         if (chunk.empty()) continue;
         buffer.insert(buffer.end(), chunk.begin(), chunk.end());
     }
@@ -330,6 +360,137 @@ void set_untrusted_host_buid(OhosUsbMux& mux,
         return;
     }
     ohos_usb_diag::note("已设置 UntrustedHostBUID");
+}
+
+// 只读探测设备名称 / 型号 / 系统版本 / 设备类。
+//
+// ★ 为什么逐个带 Key，而不是一次拿整字典 ★
+//   2026-11-11 的提速把这里从「逐个带 Key」改成了「不带 Key 的整字典
+//   GetValue」（libimobiledevice 的 lockdownd_get_value(NULL,NULL) 同款），
+//   省掉 3 次 USB 往返。但**整字典请求从未在本工程真机验证过**，而
+//   CHANGELOG 2026-11-10 逐字记着当时的取舍理由：
+//     「带 Key 的 GetValue 在本工程**已验证可用**（DevicePublicKey、
+//       ProductVersion 都成功），整字典请求没验证过」
+//   真机上整字典请求要么被拒、要么回的 Value 不是字典、要么超时 ——
+//   三种情况都让 probe 直接 return，设备信息永远停在「—」。
+//   ⇒ 主路径改回逐个带 Key。3 次往返的代价换来的是「真的能读到」。
+//
+// ★ 但整字典不彻底扔掉 —— 它降级成**兜底** ★
+//   两种请求形状在真机上的可达性可能因固件而异（有的固件放行整字典、
+//   有的只放行单键）。两种都试一遍、谁先成功用谁，就把「协议形状」
+//   从「赌哪一种能通」变成「总有一种能通」。
+//   兜底放在**最后**：它失败也不影响已经逐个拿到的值。
+//
+// ★ DeviceName 放最后 ★
+//   它属受保护域（需 StartSession+SSL），本工程未实现 ⇒ 大概率读不到。
+//   把它放最后：它被拒后设备可能关闭连接，放前面会把已读到的值一起赔掉。
+//
+// ★ 每个字段用独立的 buffer ★
+//   短超时留下的迟到响应会污染共用的 lockdown buffer，把后续请求全部
+//   带偏（真机「配不上、投不了屏」就栽在这里）。每个字段一次一缓冲，
+//   迟到的残帧随函数返回一起销毁。
+//
+// ★ 不占「插线 → 弹窗」关键路径 ★
+//   配对成功后调用：这时弹窗已经出来了，慢一点无所谓。
+void probe_lockdown_metadata(OhosUsbMux& mux) {
+    const auto snapshot = iPhoneMirror::ohos_known_device::get();
+    // 已经拿到型号就不再探。
+    if (snapshot.metadataProbed) return;
+    // 尝试次数封顶：设备不应答时不能每轮心跳都白跑一次 USB 往返。
+    if (snapshot.metadataAttempts >= iPhoneMirror::ohos_known_device::MaxMetadataAttempts) {
+        return;
+    }
+    const int attempt = iPhoneMirror::ohos_known_device::note_metadata_attempt();
+
+    // 逐个字段：顺序即优先级，最可能失败的 DeviceName 放最后。
+    struct Field {
+        const char* key;
+        std::string* out;
+        const char* label;
+    };
+    std::string product;
+    std::string version;
+    std::string device_class;
+    std::string name;
+    const Field fields[] = {
+        {"ProductType", &product, "型号"},
+        {"ProductVersion", &version, "系统"},
+        {"DeviceClass", &device_class, "设备类"},
+        {"DeviceName", &name, "名称"},
+    };
+
+    std::string summary;
+    for (const auto& field : fields) {
+        const plist::Value request = plist::Value::Dict({
+            {"Label", plist::Value::String("iPhoneMirror")},
+            {"Request", plist::Value::String("GetValue")},
+            {"Key", plist::Value::String(field.key)},
+        });
+        // 每个字段一个独立缓冲：迟到的残帧不污染下一个字段。
+        std::vector<std::uint8_t> field_buffer;
+        plist::Value response;
+        if (!lockdown_exchange(mux, field_buffer, request, response, 1500)) {
+            summary += std::format("{}=无应答 ", field.label);
+            ohos_usb_diag::note(std::format(
+                "设备元数据探测(第 {} 轮)：{} 无应答/超时", attempt, field.label));
+            // 链路已经不同步了（可能有半帧），后面的字段不接着问。
+            break;
+        }
+        if (const auto* error = response.find("Error")) {
+            summary += std::format("{}=被拒({}) ", field.label, error->string_or());
+            // 被拒说明链路是通的，继续问下一个字段。
+            continue;
+        }
+        const auto* value = response.find("Value");
+        if (value == nullptr || value->type != plist::Type::String) {
+            summary += std::format("{}=无值 ", field.label);
+            continue;
+        }
+        *field.out = value->string_or();
+        summary += std::format("{}={} ", field.label, field.out->empty() ? "—" : *field.out);
+    }
+
+    // ★ 兜底：逐个带 Key 没能拿到型号时，再试一次「不带 Key 的整字典」 ★
+    //
+    // 只在型号还空着时才试（说明前一轮单键请求没成功）。整字典的 Value
+    // 必须是字典才能用 —— 设备回的是字符串/数组就当没读到。
+    if (product.empty()) {
+        const plist::Value request = plist::Value::Dict({
+            {"Label", plist::Value::String("iPhoneMirror")},
+            {"Request", plist::Value::String("GetValue")},
+        });
+        std::vector<std::uint8_t> dict_buffer;
+        plist::Value response;
+        if (!lockdown_exchange(mux, dict_buffer, request, response, 1500)) {
+            summary += "整字典=无应答 ";
+        } else if (const auto* error = response.find("Error")) {
+            summary += std::format("整字典=被拒({}) ", error->string_or());
+        } else {
+            const auto* value = response.find("Value");
+            if (value != nullptr && value->type == plist::Type::Dictionary) {
+                const auto take = [&](const char* key, std::string& out) {
+                    if (out.empty()) {
+                        if (const auto* v = value->find(key)) {
+                            if (v->type == plist::Type::String) out = v->string_or();
+                        }
+                    }
+                };
+                take("ProductType", product);
+                take("ProductVersion", version);
+                take("DeviceClass", device_class);
+                take("DeviceName", name);
+                summary += "整字典=可读 ";
+            } else {
+                summary += "整字典=非字典 ";
+            }
+        }
+    }
+
+    // 分次回填：某个字段读不到不影响其它字段已经拿到的值。
+    iPhoneMirror::ohos_known_device::set_device_metadata(
+        name, product, version, device_class);
+    ohos_usb_diag::note(std::format(
+        "设备元数据探测(第 {} 轮)：{}", attempt, summary));
 }
 
 } // namespace
@@ -483,6 +644,20 @@ PairingOutcome run_device_trust(OhosUsbMux& mux, const std::string& udid,
         }
     }
 
+    // ★ 顺手回填系统版本：零额外往返 ★
+    //
+    // 上面这个 GetValue("ProductVersion") 是**已经验证可用**的（真机日志
+    // 一直能读对 iOS 版本），它的值原先只用来选签名算法，用完就扔 ——
+    // 设备清单里的「系统=iOS …」因此永远是空的。
+    //
+    // 这里把它直接写进设备注册表，等于「系统版本」这一项不花任何代价
+    // 就能显示出来。设备注册表按字段分别写入（空串不覆盖），
+    // 所以这里只填版本、型号留空，后续探测再补型号。
+    if (!device_version.empty()) {
+        iPhoneMirror::ohos_known_device::set_device_metadata(
+            "", "", device_version, "");
+    }
+
     // ── 取 WiFiAddress（必须在 Pair **之前**取）────────────────────
     //
     // 依据：libimobiledevice 的 lockdownd_do_pair() 在发 Pair 之前先调
@@ -575,46 +750,69 @@ PairingOutcome run_device_trust(OhosUsbMux& mux, const std::string& udid,
     bool certificates_ready = false;
     pki::PairingMaterial material;
     bool material_ready = false;
-    if (!stored_root_key_pem.empty()) {
-        // 复用已存的根 CA：设备记着它的公钥，换一把就等于换了一台电脑，
-        // "插一次长期免弹窗"就无从谈起。
-        material_ready = pki::restore_pairing_material(stored_root_key_pem,
-            device_public_key, material);
-        if (!material_ready) {
-            ohos_usb_diag::note("复用已存的根 CA 失败，改为新建");
+
+    // 命中缓存 → 跳过两次 RSA-2048 生成与证书签发。
+    auto& pairing_cache = cached_pairing();
+    {
+        std::scoped_lock lock(pairing_cache.mutex);
+        if (pairing_cache.valid &&
+            pairing_cache.device_key == device_public_key) {
+            material = pairing_cache.material;
+            root_certificate = pairing_cache.root;
+            host_certificate = pairing_cache.host;
+            device_certificate = pairing_cache.device;
+            material_ready = true;
+            certificates_ready = true;
+            ohos_usb_diag::note("复用进程内配对材料与证书（跳过 RSA 生成）");
         }
     }
-    if (!material_ready) {
-        material_ready = pki::generate_pairing_material(device_public_key,
-            material);
-    }
-    if (material_ready) {
-        // 摘要算法按**设备版本**选，而不是"先试一个"。
-        //
-        // 之前的写法是"先 SHA256，签发失败再 SHA1"—— 但签发本身不会因为
-        // 算法不对而失败（SHA256 签名总是能算出来），失败发生在**设备端**
-        // 校验证书时，那时已经晚了。正确做法是一开始就按版本选对：
-        // pymobiledevice3 的 select_hash_algorithm() 判据是 < 4.0.0 用
-        // SHA1、否则 SHA256。
-        const pki::DigestAlgorithm digest =
-            pki::select_digest_algorithm(device_version);
-        ohos_usb_diag::note(std::format(
-            "设备版本 {}，配对证书签名算法 {}",
-            device_version.empty() ? std::string("未知") : device_version,
-            digest == pki::DigestAlgorithm::Sha1 ? "SHA1WithRSA"
-                                                  : "SHA256WithRSA"));
-        certificates_ready = pki::issue_pairing_certificates(material,
-            digest, root_certificate, host_certificate, device_certificate);
-    }
+
     if (!certificates_ready) {
-        ohos_usb_diag::note("配对证书签发失败，改用占位证书以先弹出信任框");
-        const std::string placeholder =
-            "-----BEGIN CERTIFICATE-----\n"
-            "MIIBplaceholder\n"
-            "-----END CERTIFICATE-----\n";
-        root_certificate.pem = placeholder;
-        host_certificate.pem = placeholder;
-        device_certificate.pem = placeholder;
+        if (!stored_root_key_pem.empty()) {
+            // 复用已存的根 CA：设备记着它的公钥，换一把就等于换了一台电脑，
+            // "插一次长期免弹窗"就无从谈起。
+            material_ready = pki::restore_pairing_material(stored_root_key_pem,
+                device_public_key, material);
+            if (!material_ready) {
+                ohos_usb_diag::note("复用已存的根 CA 失败，改为新建");
+            }
+        }
+        if (!material_ready) {
+            material_ready = pki::generate_pairing_material(device_public_key,
+                material);
+        }
+        if (material_ready) {
+            // 摘要算法按**设备版本**选，而不是"先试一个"。
+            const pki::DigestAlgorithm digest =
+                pki::select_digest_algorithm(device_version);
+            ohos_usb_diag::note(std::format(
+                "设备版本 {}，配对证书签名算法 {}",
+                device_version.empty() ? std::string("未知") : device_version,
+                digest == pki::DigestAlgorithm::Sha1 ? "SHA1WithRSA"
+                                                      : "SHA256WithRSA"));
+            certificates_ready = pki::issue_pairing_certificates(material,
+                digest, root_certificate, host_certificate, device_certificate);
+        }
+        if (!certificates_ready) {
+            ohos_usb_diag::note("配对证书签发失败，改用占位证书以先弹出信任框");
+            const std::string placeholder =
+                "-----BEGIN CERTIFICATE-----\n"
+                "MIIBplaceholder\n"
+                "-----END CERTIFICATE-----\n";
+            root_certificate.pem = placeholder;
+            host_certificate.pem = placeholder;
+            device_certificate.pem = placeholder;
+        }
+        // 只在真证书就绪时写缓存：占位证书不缓存，下一轮仍会正经生成。
+        if (certificates_ready) {
+            std::scoped_lock lock(pairing_cache.mutex);
+            pairing_cache.device_key = device_public_key;
+            pairing_cache.material = material;
+            pairing_cache.root = root_certificate;
+            pairing_cache.host = host_certificate;
+            pairing_cache.device = device_certificate;
+            pairing_cache.valid = true;
+        }
     }
 
     // ── 上游 preflight 的第二步：UntrustedHostBUID ──────────────────
@@ -742,6 +940,11 @@ PairingOutcome run_device_trust(OhosUsbMux& mux, const std::string& udid,
         }
 
         pairing_status::set("iPhone 已信任本机");
+        // 配对成功也是设备身份的确权：写回注册表，设备列表据此从
+        // UsbPresentNoMux 升到 Connected，状态文案不再叫用户去点「信任」。
+        iPhoneMirror::ohos_known_device::set_paired(true);
+        // 元数据探测不占「插线 → 弹窗」关键路径，配对成功后补一次即可。
+        probe_lockdown_metadata(mux);
         return PairingOutcome::Trusted;
     }
 }
@@ -800,6 +1003,58 @@ PairingOutcome request_device_trust_fd(int fd, int timeoutSeconds) {
     // serial，这是唯一的来源）。读不到就传空串：配对仍会进行（用户能看到
     // 弹窗），只是记录存不下来，下次还要再信任一次。
     return run_device_trust(mux, mux.fd_serial(), timeoutSeconds);
+}
+
+bool probe_device_metadata_fd(int fd) {
+    if (fd < 0) return false;
+    const auto snapshot = iPhoneMirror::ohos_known_device::get();
+    // 已经拿到型号就不必再探。
+    if (snapshot.metadataProbed) return true;
+    // 尝试次数封顶：设备不应答时不能每轮心跳都白跑一次整条通道。
+    if (snapshot.metadataAttempts >=
+        iPhoneMirror::ohos_known_device::MaxMetadataAttempts) {
+        ohos_usb_diag::note("设备元数据补探：尝试次数已封顶，停止重试");
+        return false;
+    }
+
+    // ★ fd 配对在跑就让路 ★
+    // 两条路径共用同一个 usbfs fd，bulk IN 端点只有一个读者：
+    // 配对线程正在收包时补探插进来，会互相偷报文（真机「配不上、
+    // 投不了屏」就是这么来的）。等配对结束再补探。
+    if (fd_pairing_active()) {
+        ohos_usb_diag::note("设备元数据补探：fd 配对在进行中，本次让路");
+        return false;
+    }
+
+    // ★ 同一时刻只允许一轮补探 ★
+    // 心跳每 8 秒触发一次；补探要开隧道、跑 4 个字段往返，比心跳慢。
+    // 不加锁的话两轮补探会同时在同一个 fd 上抢 bulk IN。
+    static std::atomic<bool> probe_in_flight{false};
+    bool expected = false;
+    if (!probe_in_flight.compare_exchange_strong(expected, true)) {
+        ohos_usb_diag::note("设备元数据补探：已有补探在进行中，本次跳过");
+        return false;
+    }
+    struct ProbeGuard {
+        std::atomic<bool>& flag;
+        ~ProbeGuard() { flag.store(false); }
+    } guard{probe_in_flight};
+
+    // ★ 走**独立的** mux 实例，不复用配对那条 ★
+    // 复用会把两条请求混在同一条隧道上互相偷报文（真机「配不上、
+    // 投不了屏」就是这么来的）。这里宁可重开一次隧道：它不占
+    // 「插线 → 弹窗」关键路径，慢一点无所谓。
+    OhosUsbMux mux;
+    if (!mux.connect_fd(fd)) {
+        ohos_usb_diag::note("设备元数据补探：fd 通道没建起来");
+        return false;
+    }
+    if (!mux.open_port(LockdowndPort)) {
+        ohos_usb_diag::note("设备元数据补探：连不上设备的 lockdownd(62078)");
+        return false;
+    }
+    probe_lockdown_metadata(mux);
+    return iPhoneMirror::ohos_known_device::get().metadataProbed;
 }
 
 } // namespace iPhoneMirror::ohos

@@ -4,7 +4,6 @@
       {
         "name": "default",
         "compatibleSdkVersion": "26.0.0",
-        "compileSdkVersion": "26.0.0",
         "targetSdkVersion": "26.0.0",
         "runtimeOS": "HarmonyOS",
         "buildOption": {
@@ -20,10 +19,10 @@
       {
         "name": "default",
         "material": {
-          "storePassword": "0000002077A97897B78CC3A1477A937E77B42859C68A8A8F7AF65CF20667AA85DC70D4705E3FE07ADCAB14861B988662",
+          "storePassword": "000000209BAD3EF1E77D46B04DA4E62AFC553EDCB214ACE8332E78195BA5B7822DBBB8A9BB0DC0BB366D32252541369A",
           "certpath": "/storage/Users/currentUser/.ohos/config/default_iPhoneMirror-ohosR4ohWN0zyHuPJ1b9XHU7QXye14w9oi7PV7OJXSZHGTk.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000002077A97897B78CC3A1477A937E77B42859C68A8A8F7AF65CF20667AA85DC70D4705E3FE07ADCAB14861B988662",
+          "keyPassword": "000000209BAD3EF1E77D46B04DA4E62AFC553EDCB214ACE8332E78195BA5B7822DBBB8A9BB0DC0BB366D32252541369A",
           "profile": "/storage/Users/currentUser/.ohos/config/default_iPhoneMirror-ohosR4ohWN0zyHuPJ1b9XHU7QXye14w9oi7PV7OJXSZHGTk.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/storage/Users/currentUser/.ohos/config/default_iPhoneMirror-ohosR4ohWN0zyHuPJ1b9XHU7QXye14w9oi7PV7OJXSZHGTk.p12"

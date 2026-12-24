@@ -511,3 +511,49 @@ using binary_semaphore = counting_semaphore<1>;
 } // namespace std
 
 #endif // __cpp_lib_semaphore
+
+// OHOS_COMPAT_RANGES_ALGO_ADDED
+#include <algorithm>
+#include <iterator>
+namespace std { namespace ranges {
+template <class R1, class R2>
+inline bool equal(R1&& r1, R2&& r2) {
+    return std::equal(std::begin(r1), std::end(r1), std::begin(r2), std::end(r2));
+}
+template <class R, class Pred>
+inline bool none_of(R&& r, Pred p) {
+    return std::none_of(std::begin(r), std::end(r), p);
+}
+}}
+
+// OHOS_CV_STOPTOKEN_ADDED
+#include <condition_variable>
+#include <chrono>
+namespace std {
+class ohos_condition_variable_any : public condition_variable_any {
+public:
+    using condition_variable_any::condition_variable_any;
+    using condition_variable_any::wait_for;
+    template <class Lock, class Rep, class Period, class Pred>
+    bool wait_for(Lock& lock, stop_token st, const chrono::duration<Rep, Period>& rel, Pred pred) {
+        auto deadline = chrono::steady_clock::now() + rel;
+        while (!pred()) {
+            if (st.stop_requested()) return pred();
+            auto now = chrono::steady_clock::now();
+            if (now >= deadline) return pred();
+            auto left = chrono::duration_cast<chrono::milliseconds>(deadline - now);
+            auto slice = left > chrono::milliseconds(25) ? chrono::milliseconds(25) : left;
+            if (slice.count() <= 0) slice = chrono::milliseconds(1);
+            condition_variable_any::wait_for(lock, slice);
+        }
+        return true;
+    }
+};
+}
+#define condition_variable_any ohos_condition_variable_any
+namespace std { namespace ranges {
+template <class R, class Pred>
+inline bool any_of(R&& r, Pred p) {
+    return std::any_of(std::begin(r), std::end(r), p);
+}
+}}

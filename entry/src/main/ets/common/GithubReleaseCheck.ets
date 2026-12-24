@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 /**
  * GitHub Release 更新检查（关于页「检查更新」按钮真做的事）。
  *

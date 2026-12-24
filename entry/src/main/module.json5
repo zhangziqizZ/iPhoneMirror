@@ -110,6 +110,43 @@
         "excludeFromMissions": false,
         "orientation": "unspecified",
         "continuable": false
+      },
+      {
+        // 确认设备信任状态：独立 UIAbility（不是子窗口/模态框）。
+        // 与独立预览窗口同一条理由 —— 子窗口生命周期挂在主窗口上，主窗口
+        // 最小化后就不显示；这里要的是系统里独立的一条 mission。
+        // 不声明 process ⇒ 跑默认进程，AppStorage 与主窗口共享（答案回传靠它）。
+        "name": "DeviceTrustAbility",
+        "srcEntry": "./ets/entryability/DeviceTrustAbility.ets",
+        "description": "$string:DeviceTrustAbility_desc",
+        "label": "$string:DeviceTrustAbility_label",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": false,
+        "supportWindowMode": ["floating"],
+        "minWindowWidth": 520,
+        "minWindowHeight": 400,
+        "launchType": "singleton",
+        "excludeFromMissions": false,
+        "orientation": "unspecified",
+        "continuable": false
+      },
+      {
+        // 开发者详细信息独立窗口：同上，独立 Ability + 独立任务项，可缩放。
+        "name": "DeveloperDetailsAbility",
+        "srcEntry": "./ets/entryability/DeveloperDetailsAbility.ets",
+        "description": "$string:DeveloperDetailsAbility_desc",
+        "label": "$string:DeveloperDetailsAbility_label",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": false,
+        "supportWindowMode": ["floating"],
+        "minWindowWidth": 560,
+        "minWindowHeight": 400,
+        "launchType": "singleton",
+        "excludeFromMissions": false,
+        "orientation": "unspecified",
+        "continuable": false
       }
     ],
     // ───────────────────────── 扩展外设驱动（USB） ─────────────────────────
@@ -217,10 +254,13 @@
     //   ① 声明放回 → ② DevEco 里取消勾选自动签名、Apply、再重新勾选、Apply
     //      （不重新生成 p7b 就不会触发代申请）→ ③ 等 AGC 的互动中心消息/邮件。
     //
-    // ⚠ 放回的代价：审核通过之前，带这条声明的 HAP **装不上**（9568289）。
-    //   回退方式 = 把数组末尾那一项整段注释掉，装包立刻恢复。
-    //   判据不要看代码，看界面：common/UsbPermission.ets:44 的
-    //   check_ddk_usb_permission() 问的是系统令牌账本，显示"已授予"才算 ACL 真的到手。
+    // ✅ 2026-11-08 结果：ACL 已到手。当前签名 profile
+    //   （build-profile.json5 的 signingConfigs → .ohos/config/default_iPhoneMirror-ohos*.p7b）
+    //   的 acls.allowed-acls 已含 ohos.permission.ACCESS_DDK_USB，带本声明的 HAP
+    //   可直接安装，不再报 9568289；OH_Usb_Init() 也不再因权限返回 201。
+    //   判据仍以界面为准：common/UsbPermission.ets 的 check_ddk_usb_permission()
+    //   问系统令牌账本，显示"已授予"即生效。
+    //   剩余链路（驱动扩展 bind 22900001 / 真机配对）见 docs/有线连接实施方案.md。
     //   ACCESS_EXTENSIONAL_DEVICE_DRIVER  normal + provisionEnable=false
     //                                     → 声明即授权，**不需要** ACL
     //                                     驱动扩展里的 deviceManager.queryDevices 用它
@@ -263,7 +303,7 @@
         //   MANAGE_BLUETOOTH   availableLevel = system_basic
         //                      grantMode      = system_grant
         //                      provisionEnable = true → 必须进 allowed-acls，
-        //                      而本工程 profile 由 AGC 签发、本地改不了 ⇒ 用它会让
+        //                      而当前 profile 只放行了 ACCESS_DDK_USB、未含本条 ⇒ 用它会让
         //                      安装直接失败（9568289）。故**刻意不用**它，
         //                      代价只是不能自定义广播名（advertiseName）。
         //
@@ -354,7 +394,7 @@
         //   （DriverExtAbility 里没有任何 DDK 调用，入口 Ability 里 OH_Usb_Init()
         //    实测返回 0，从未出现过 27400002）。
         //
-        // ⚠ 审核通过前，带这一项会装不上包（9568289）。要装就整段注释掉。
+        // ✅ ACL 已随调试 profile 放行（见上方「2026-11-08 结果」），该声明可保留。
         "name": "ohos.permission.ACCESS_DDK_USB",
         "reason": "$string:usb_ddk_perm_reason",
         "usedScene": {
@@ -364,10 +404,11 @@
       },
       // ★ 2026-10-01 纠错 + 临时移出 ohos.permission.WRITE_IMAGEVIDEO：
       //   它的 availableLevel 实为 **system_basic**（非此前误标的 normal），必须进签名
-      //   profile 的 acls.allowed-acls 才能装包；本工程调试 profile 由 AGC 签发、本地
-      //   改不了 ⇒ 带上它安装直接 9568289。故与 ACCESS_DDK_USB 一并临时移出，让应用能装。
-      //   截图功能改为存应用私有目录（filesDir/iPhoneMirror/Screenshots/，无需权限），
-      //   待拿到带该 ACL 的 profile 再放回本声明、并把 capture_screenshot 改回写相册。
+      //   profile 的 acls.allowed-acls 才能装包。当前 profile 的 allowed-acls 只放行了
+      //   ACCESS_DDK_USB，未含本条 ⇒ 仍保持移出；截图存应用私有目录
+      //   （filesDir/iPhoneMirror/Screenshots/，无需权限），用户在「打开日志目录」同级的
+      //   Screenshots 文件夹里取走。若以后要写系统相册，按 DevEco 自动签名的同样流程
+      //   申请本条 ACL 后再放回声明，并把 capture_screenshot 改回写相册。
       //   （string.json 里的 imagevideo_perm_reason 暂留作放回时的 reason。）
     ]
   }

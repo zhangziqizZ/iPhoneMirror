@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // WindowStyleSettingsWindow.ets —— 子窗口：独立窗口风格（透明度 + 悬停不透明）
 //
 // 逐项对照上游 src/App/Windows/WindowStyleSettingsWindow.xaml（63 行）
@@ -40,7 +42,7 @@ import {
   INDEPENDENT_OPACITY_MIN, INDEPENDENT_OPACITY_MAX,
   save_independent_window_opacity, save_independent_window_opaque_on_hover,
 } from '../../common/AppPreferences';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_window_style';
 const DOMAIN: number = 0x0100;
@@ -55,7 +57,7 @@ export function open_window_style(ctx: common.Context): void {
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: t('独立窗口风格'),
+    title: t_key('IndependentWindowStyleTitle'),
     width: 482,
     height: 462,
     resizable: true,                // ResizeMode=CanResize 等价
@@ -81,6 +83,7 @@ struct WindowStyleSettingsWindow {
   @StorageLink(INDEPENDENT_OPACITY_KEY) opacityPct: number = INDEPENDENT_OPACITY_MAX;
   /** 悬停变全不透明开关。 */
   @StorageLink(INDEPENDENT_OPAQUE_ON_HOVER_KEY) opaqueOnHover: boolean = false;
+  @State phoneFrameEnabled: boolean = AppStorage.get<boolean>('mainPreviewPhoneFrame') ?? false;
 
   /**
    * 存透明度。@StorageLink 已把新值写进 AppStorage（独立窗口会 @Watch 到），
@@ -116,7 +119,7 @@ struct WindowStyleSettingsWindow {
   opacity_card() {
     Column() {
       Row() {
-        Text(t('窗口透明度'))
+        Text(t_key('IndependentWindowOpacity'))
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
           .fontColor(DARK.TEXT)
@@ -141,7 +144,7 @@ struct WindowStyleSettingsWindow {
           this.on_opacity_change(value);
         });
 
-      Text(t('降低透明度可让桌面透出，便于边看投屏边处理其它窗口。'))
+      Text(t_key('IndependentWindowOpacityHelp'))
         .fontSize(11)
         .fontColor(DARK.MUTED_TEXT)
         .width('100%')
@@ -160,58 +163,128 @@ struct WindowStyleSettingsWindow {
   @Builder
   hover_card() {
     Column() {
-      Toggle({ type: ToggleType.Switch, isOn: this.opaqueOnHover })
-        .onChange((checked: boolean): void => {
-          this.opaqueOnHover = checked;
-          this.on_hover_change(checked);
-        });
-      Text(t('鼠标移到窗口上时暂时恢复全不透明，移开后再回到设定值。'))
+      Row() {
+        Checkbox({ name: 'opaqueOnHover', group: 'windowStyle' })
+          .select(this.opaqueOnHover)
+          .selectedColor(ACCENT)
+          .onChange((checked: boolean): void => {
+            this.opaqueOnHover = checked;
+            this.on_hover_change(checked);
+          })
+        Text(t_key('IndependentWindowOpaqueOnHover'))
+          .fontSize(13)
+          .fontColor(DARK.TEXT)
+          .margin({ left: 8 })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      Text(t_key('IndependentWindowOpaqueOnHoverHelp'))
         .fontSize(11)
         .fontColor(DARK.MUTED_TEXT)
         .width('100%')
         .lineHeight(16)
-        .margin({ top: 8 });
+        .margin({ top: 8, left: 28 });
     }
     .width('100%')
-    .padding(18)
-    .borderRadius(RADIUS_CARD)
-    .backgroundColor(CARD)
-    .border({ width: 1, color: DARK.BORDER });
+    .alignItems(HorizontalAlign.Start)
+    .margin({ top: 18, bottom: 18 });
   }
 
   /** 内容区。 */
   @Builder
   content() {
-    Column() {
-      this.opacity_card();
-      this.hover_card();
+    Scroll() {
+      Column() {
+        // 原版 PhoneFrameSection（Checkbox + Help）
+        Row() {
+          Checkbox({ name: 'phoneFrame', group: 'windowStyle' })
+            .select(this.phoneFrameEnabled)
+            .selectedColor(ACCENT)
+            .onChange((checked: boolean): void => {
+              this.phoneFrameEnabled = checked;
+              AppStorage.setOrCreate<boolean>('mainPreviewPhoneFrame', checked);
+            })
+          Text(t_key('IndependentWindowPhoneFrame'))
+            .fontSize(13)
+            .fontColor(DARK.TEXT)
+            .margin({ left: 8 })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        Text(t_key('IndependentWindowPhoneFrameHelp'))
+          .fontSize(11)
+          .fontColor(DARK.MUTED_TEXT)
+          .width('100%')
+          .lineHeight(16)
+          .margin({ top: 8, left: 28 })
+        Divider()
+          .color(DARK.BORDER_SOFT)
+          .margin({ top: 18, bottom: 18 })
+        // 原版透明度区块
+        Row() {
+          Text(t_key('IndependentWindowOpacity'))
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(DARK.TEXT)
+            .layoutWeight(1)
+          Text(`${this.opacityPct}%`)
+            .fontSize(13)
+            .fontWeight(600)
+            .fontColor(ACCENT)
+        }
+        .width('100%')
+        Slider({
+          value: this.opacityPct,
+          min: INDEPENDENT_OPACITY_MIN,
+          max: INDEPENDENT_OPACITY_MAX,
+          step: 1,
+        })
+          .width('100%')
+          .margin({ top: 12, bottom: 10 })
+          .onChange((value: number): void => {
+            this.opacityPct = value;
+            this.on_opacity_change(value);
+          })
+        Text(t_key('IndependentWindowOpacityHelp'))
+          .fontSize(11)
+          .fontColor(DARK.MUTED_TEXT)
+          .width('100%')
+          .lineHeight(16)
+        Divider()
+          .color(DARK.BORDER_SOFT)
+          .margin({ top: 18, bottom: 0 })
+        this.hover_card()
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 16, bottom: 16 })
+      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
     .height('100%')
-    .alignItems(HorizontalAlign.Start);
+    .align(Alignment.Top)
+    .scrollBar(BarState.Auto)
   }
 
   /** 底部按钮条：重置（左）+ 关闭（右）。 */
   @Builder
   actions() {
     Row() {
-      SecondaryButton({
-        label: t('重置'),
-        minButtonWidth: 96,
-        on_action: (): void => { this.reset_all(); },
-      });
-      Row() {
-        PrimaryButton({
-          label: t('关闭'),
-          minButtonWidth: 96,
-          on_action: (): void => { SubWindowHost.close(WINDOW_NAME); },
+      Button(t_key('IndependentWindowOpacityReset'))
+        .fontSize(13)
+        .fontColor(DARK.TEXT)
+        .backgroundColor(Color.Transparent)
+        .onClick((): void => {
+          this.opacityPct = 100;
+          this.on_opacity_change(100);
         });
-      }
-      .layoutWeight(1)
-      .justifyContent(FlexAlign.End);
+      Blank().layoutWeight(1);
+      PrimaryButton({
+        label: t_key('Close'),
+        minButtonWidth: 88,
+        on_action: (): void => { SubWindowHost.close(WINDOW_NAME); },
+      });
     }
     .width('100%')
-    .justifyContent(FlexAlign.SpaceBetween)
     .alignItems(VerticalAlign.Center);
   }
 
@@ -219,8 +292,8 @@ struct WindowStyleSettingsWindow {
     Column() {
       SubWindowShell({
         windowName: WINDOW_NAME,
-        title: t('独立窗口风格'),
-        subtitle: t('调整独立预览窗口的透明度与悬停行为。'),
+        title: t_key('IndependentWindowStyleTitle'),
+        subtitle: t_key('IndependentWindowStyleSubtitle'),
         gap: SUBWINDOW_ROW_GAP,
         hasNotice: false,
         hasFooter: false,

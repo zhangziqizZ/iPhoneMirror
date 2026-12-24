@@ -15,19 +15,21 @@ USB 有线采集与 AirPlay 无线接收同在一套界面里，低延迟、不�
 
 ## ⚠ 请先读：当前版本的功能成熟度
 
-本版本请把 **「AirPlay 无线接收 / 预览渲染 / 音频」当作主要功能**。
+本版本请把 **「AirPlay 无线接收 / USB 有线投屏 / 音频」当作主要功能**。
 
-** USB 有线投屏（画面采集）当前仍不可用 —— 这是已知限制，不是你的线或手机的问题。**
-USB DDK 需要 `ohos.permission.ACCESS_DDK_USB`，该权限的 `availableLevel` 是
-`system_basic`，必须进签名 profile 的 `acls.allowed-acls` 才允许安装。2026-10-23 起
-本工程已把该权限**放回** [`module.json5`](entry/src/main/module.json5)（调试阶段由
-DevEco 自动签名向 AGC 代申请），但在 ACL 真正到手之前，带这条声明的 HAP 装不上
-（报错 `9568289`）。**请用 AirPlay 无线镜像**，它是完整可用的。
+**USB 有线投屏的签名 ACL 已就位，带该权限声明的 HAP 可以直接安装。**
+`ohos.permission.ACCESS_DDK_USB` 是 `system_basic` 级、必须进签名 profile 的
+`acls.allowed-acls`。当前签名材料（`~/.ohos/config/default_iPhoneMirror-ohos*.p7b`，
+即 [`build-profile.json5`](build-profile.json5) 的 `signingConfigs` 所指向的那份）里
+已含这条 ACL，产出的 `entry-default-signed.hap` 的 `module.json` 也带着该声明
+⇒ 装包不再被 `9568289` 拦下，`OH_Usb_Init()` 也不再因权限返回 `201`。
+此前本文件里「ACL 拿不到、装不上、请用 AirPlay」的说法**已作废**。
 
-**但 USB 有线的数据通道现在可用了 —— 应用内「文件」入口（iOS AFC）。**
-它走**另一条通道**：usbManager 的 `requestRight` 弹一次设备级授权窗（不查签名
-ACL），拿到标准 usbfs 节点的 fd 后在 fd 上直接做 bulk / 控制传输。因此浏览 iPhone
-内部存储**不需要**上面那条受限权限。
+有线链路剩下的不是签名，而是**真机复验**：驱动扩展 bind（`22900001`）、设备枚举与
+「信任此电脑」弹窗。状态与排障步骤见
+[`docs/有线连接实施方案.md`](docs/有线连接实施方案.md)。usbManager fd 备用通道已能
+绕开 bind 闸门；应用内「文件」入口（iOS AFC）走的正是这条备用通道，浏览 iPhone 内部
+存储不查签名 ACL。
 
 **蓝牙反向控制（鼠标放到投屏画面上操控 iPhone）仍在实现阶段，不保证可用。**
 目前的表现可能是：iPhone 的蓝牙列表里能看到本机、也能配对成功，但 **iPhone 上
@@ -40,7 +42,7 @@ ACL），拿到标准 usbfs 节点的 fd 后在 fd 上直接做 bulk / 控制传
 ## 关键能力
 
 - ✅ 应用内文件资源管理器（iOS AFC，有线）—— 侧边栏「文件」入口，走 usbManager 授权通道，不需要受限权限
-- ⚠️ USB 有线投屏（画面采集，iPhone/iPad，Lightning 与 USB-C）—— **当前分发的包装不了/用不了，原因见上方「请先读」**。代码在、ACL 签名到位即可启用，不是功能未实现
+- 🚧 USB 有线投屏（画面采集，iPhone/iPad，Lightning 与 USB-C）—— **签名 ACL 已就位、HAP 可安装**；驱动绑定与真机链路仍在复验，见上方「请先读」
 - ✅ AirPlay 无线接收（局域网内 iPhone 屏幕镜像）
 - ✅ D3D11/EGL 预览渲染、多设备并存
 - 🧪 蓝牙反控鼠标（鼠标放到投屏画面上即可操控 iPhone）—— **开发者预览，仍在实现阶段，不保证可用**。iOS 18+ 用户另须开「辅助触控」+ 在系统蓝牙设置里配对，详见 [SUPPORT.md](SUPPORT.md)
@@ -81,12 +83,30 @@ ACL），拿到标准 usbfs 节点的 fd 后在 fd 上直接做 bulk / 控制传
 本项目以 **GPL-3.0-only** 发布（上游同许可）。第三方组件各自保留其原始许可，
 详见 [`LICENSE`](LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
+许可证全文与第三方声明**随 HAP 一起分发**（`entry/src/main/resources/rawfile/licenses/`），
+应用内「关于 → 许可全文」可直接阅读。两者由
+[`tools/sync_license_files.py`](tools/sync_license_files.py) 从源码树里的权威副本同步，
+`python3 tools/sync_license_files.py --check` 可校验是否漂移。
+
+随包分发的许可文本共七份：GPL-3.0（本项目）、第三方组件声明、OpenSSL（Apache-2.0）、
+Fraunhofer FDK AAC（FDK AAC License）、AirPlayServer（MIT）、PlayFair（GPL-3.0）、
+Microsoft Fluent System Icons（MIT）。
+
+自有源文件（`entry/src/main/cpp/ohos/**` 与 `entry/src/main/ets/**`）逐个标注
+`SPDX-License-Identifier: GPL-3.0-only`；`entry/src/main/cpp/Core/**` 与
+`entry/src/main/cpp/third_party/**` 是逐字节上游拷贝，按 CONTRIBUTING § 1.1 保持零改动，
+由仓库根 `LICENSE` 覆盖。`python3 tools/add_spdx_headers.py --check` 可校验覆盖情况。
+
 ## 免责声明
 
 本项目**非 Apple 官方软件**，与 Apple Inc. 无任何关联。AirPlay 与 QuickTime
 屏幕采集属于 Apple 的私有协议；本项目仅作自有设备调试用途。
 
+本程序按「现状」提供，不附带任何明示或默示的担保，包括适销性与特定用途
+适用性的担保。
+
 ---
 
 _本项目是上游 iPhoneMirror 的衍生作品，遵循 GPL-3.0 section 5(a) 显著标注_
 _modification notice：原项目见 <https://github.com/RayrenSX/iPhoneMirror>。_
+_修改日期：2026-11-07（鸿蒙移植；首次在 GPL-3.0-only 下发布）。_

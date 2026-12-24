@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // KeyboardMappingEditorWindow.ets —— 子窗口：键盘映射编辑器 / 向导
 // （对照上游 KeyboardMappingEditorWindow.xaml.cs + KeyboardMappingWizardState.cs）
 //
@@ -32,7 +34,7 @@ import {
 import {
   ACCENT, DARK, CARD, RADIUS_CARD, WARNING,
 } from '../../common/Theme';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 import {
   KeyboardMappingSettings, KeyboardMappingEntry, MappingKey, KeymapPoint, MappedTouchAction,
   ALL_MAPPED_ACTIONS,
@@ -65,8 +67,7 @@ export function open_keyboard_mapping_editor(ctx: common.Context): void {
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: t('键盘映射'),
-    width: 560,
+    title: t_key('MappingEditorTitle'),width: 560,
     height: 600,
     resizable: false,
     minWidth: 480,
@@ -189,28 +190,28 @@ struct KeyboardMappingEditorWindow {
   // ── 步骤元信息 ──
   private step_titles(): string[] {
     return [
-      t('WizardStepKey'), t('WizardStepAction'), t('WizardStepParameters'),
-      t('WizardStepPosition'), t('WizardStepConfirmation'),
+      t_key('WizardStepKey'), t_key('WizardStepAction'), t_key('WizardStepParameters'),
+      t_key('WizardStepPosition'), t_key('WizardStepConfirmation'),
     ];
   }
 
   private current_title(): string {
     switch (this.stepIndex) {
-      case STEP_KEY: return t('WizardTitleKey');
-      case STEP_ACTION: return t('WizardTitleAction');
-      case STEP_PARAMS: return t('WizardTitleParameters');
-      case STEP_POSITION: return t('WizardTitlePosition');
-      default: return t('WizardTitleConfirmation');
+      case STEP_KEY: return t_key('WizardTitleKey');
+      case STEP_ACTION: return t_key('WizardTitleAction');
+      case STEP_PARAMS: return t_key('WizardTitleParameters');
+      case STEP_POSITION: return t_key('WizardTitlePosition');
+      default: return t_key('WizardTitleConfirmation');
     }
   }
 
   private current_hint(): string {
     switch (this.stepIndex) {
-      case STEP_KEY: return t('WizardHintKey');
-      case STEP_ACTION: return t('WizardHintAction');
-      case STEP_PARAMS: return t('WizardHintParameters');
-      case STEP_POSITION: return t('WizardHintPosition');
-      default: return t('WizardHintConfirmation');
+      case STEP_KEY: return t_key('WizardHintKey');
+      case STEP_ACTION: return t_key('WizardHintAction');
+      case STEP_PARAMS: return t_key('WizardHintParameters');
+      case STEP_POSITION: return t_key('WizardHintPosition');
+      default: return t_key('WizardHintConfirmation');
     }
   }
 
@@ -408,7 +409,7 @@ struct KeyboardMappingEditorWindow {
     }
     if (this.settings.mappings.some((m: KeyboardMappingEntry): boolean =>
       m.id !== this.originalId && keymap_same_key(m.key, entry.key))) {
-      this.errorText = t('WizardDuplicate');
+      this.errorText = t_key('WizardDuplicate');
       return;
     }
     const next: KeyboardMappingSettings = keymap_clone_settings(this.settings);
@@ -500,16 +501,16 @@ struct KeyboardMappingEditorWindow {
             .fontSize(28)
             .fontWeight(FontWeight.Bold)
             .fontColor(ACCENT);
-          Text(t('WizardKeySelected') + '：' + this.draft.key.label)
+          Text(t_key('WizardKeySelected') + '：' + this.draft.key.label)
             .fontSize(12)
             .fontColor(DARK.MUTED_TEXT)
             .margin({ top: 6 });
         } else if (this.capturing) {
-          Text(t('WizardKeyWaiting'))
+          Text(t_key('WizardKeyWaiting'))
             .fontSize(18)
             .fontColor(ACCENT);
         } else {
-          Text(t('WizardKeyStart'))
+          Text(t_key('WizardKeyStart'))
             .fontSize(16)
             .fontColor(DARK.MUTED_TEXT);
         }
@@ -758,7 +759,7 @@ struct KeyboardMappingEditorWindow {
         .margin({ top: 6, bottom: 14 });
 
       Column() {
-        Text(this.draft.key !== null ? keymap_key_display(this.draft.key.code) : t('WizardKeyStart'))
+        Text(this.draft.key !== null ? keymap_key_display(this.draft.key.code) : t_key('WizardKeyStart'))
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
           .fontColor(ACCENT);
@@ -825,7 +826,7 @@ struct KeyboardMappingEditorWindow {
   actions() {
     Row() {
       SecondaryButton({
-        label: t('取消'),
+        label: t_key('Cancel'),
         minButtonWidth: 88,
         on_action: (): void => { SubWindowHost.close(WINDOW_NAME); },
       });
@@ -833,14 +834,14 @@ struct KeyboardMappingEditorWindow {
         .layoutWeight(1);
       if (this.stepIndex > STEP_KEY && !this.committed) {
         SecondaryButton({
-          label: t('WizardPrevious'),
+          label: t_key('WizardPrevious'),
           minButtonWidth: 88,
           on_action: (): void => { this.previous(); },
         })
         .margin({ right: 8 });
       }
       PrimaryButton({
-        label: this.stepIndex === STEP_CONFIRM ? t('WizardFinish') : t('WizardNext'),
+        label: this.stepIndex === STEP_CONFIRM ? t_key('WizardFinish') : t_key('WizardNext'),
         minButtonWidth: 96,
         actionEnabled: this.committed ? false : this.can_next(),
         on_action: (): void => { this.next(); },
@@ -855,7 +856,7 @@ struct KeyboardMappingEditorWindow {
     Column() {
       SubWindowShell({
         windowName: WINDOW_NAME,
-        title: t('键盘映射'),
+        title: t_key('MappingEditorTitle'),
         subtitle: this.current_title() + ' · ' + this.current_hint(),
         gap: SUBWINDOW_ROW_GAP,
         hasNotice: false,

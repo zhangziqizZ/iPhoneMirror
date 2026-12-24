@@ -67,6 +67,13 @@ export const startCaptureWithOptions: (
 ) => number;
 
 export const stopCapture: () => number;
+export const startCaptureWithOptionsAsync: (
+  udid: string,
+  options: StartCaptureOptions
+) => Promise<number>;
+export const stopCaptureAsync: () => Promise<number>;
+export const airplayStartAsync: (name: string, password: string) => Promise<number>;
+export const airplayStopAsync: () => Promise<number>;
 
 export interface CaptureStatus {
   // CaptureState：0 Idle、1 ActivatingUsb、2 WaitingForDevice、3 Handshaking、

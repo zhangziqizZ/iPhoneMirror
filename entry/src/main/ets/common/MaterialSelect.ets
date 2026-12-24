@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // MaterialSelect.ets —— 下拉选择器（官方 Select 组件 + 沉浸光感，薄封装）
 //
 // ★★★ 2026-10-18 第三次重构，前两次分别错在哪（都记下来，别再走回头路）★★★
@@ -133,7 +135,7 @@ export struct MaterialSelect {
       .backgroundColor(this.palette().COMBO_BACKGROUND)
       .border({ width: 1, color: this.palette().BORDER_SOFT })
       // 按钮文本（字号 14 与整体控件档一致）
-      .font({ size: 14, weight: FontWeight.Regular })
+      .font({ size: 13, weight: FontWeight.Normal })
       .fontColor(this.palette().TEXT)
       // 菜单项：未选中走正文色、选中走强调色（原版 ComboBox 的选中态）
       .optionFontColor(this.palette().TEXT)
@@ -141,8 +143,6 @@ export struct MaterialSelect {
       .selectedOptionFontColor(this.palette().ACCENT)
       .selectedOptionBgColor(this.palette().COMBO_ITEM_SELECTED)
       // 沉浸光感：按钮与菜单两个独立入口（见文件头 ③）
-      .systemMaterial(this.buttonMaterial)
-      .menuSystemMaterial(this.menuMaterial)
       .onSelect((index: number, value?: string): void => {
         this.onSelect(index);
       })

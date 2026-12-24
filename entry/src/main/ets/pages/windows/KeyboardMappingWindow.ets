@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // KeyboardMappingWindow.ets —— 子窗口：键盘映射管理（对照上游 KeyboardMappingWindow.xaml）
 //
 // ── 平台替换（必须逐条列明）──────────────────────────────────────────────────
@@ -25,7 +27,7 @@ import {
 import {
   ACCENT, DARK, CARD, RADIUS_CARD, WARNING,
 } from '../../common/Theme';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 import {
   KeyboardMappingSettings, KeyboardMappingEntry, MappedTouchAction,
   keymap_key_display, keymap_action_label_key, keymap_entry_summary,
@@ -50,7 +52,7 @@ export function open_keyboard_mapping(ctx: common.Context): void {
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: t('键盘映射'),
+    title: t_key('MappingTitle'),
     width: 580,
     height: 600,
     resizable: true,
@@ -174,11 +176,11 @@ struct KeyboardMappingWindow {
   enabled_row() {
     Row() {
       Column() {
-        Text(t('启用键盘映射'))
+        Text(t_key('MappingEnable'))
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
           .fontColor(DARK.TEXT);
-        Text(t('映射已开启') + ' / ' + t('映射已关闭'))
+        Text(t_key('MappingEnable'))
           .fontSize(11)
           .fontColor(DARK.MUTED_TEXT)
           .margin({ top: 4 });
@@ -196,11 +198,11 @@ struct KeyboardMappingWindow {
   suppress_row() {
     Row() {
       Column() {
-        Text(t('阻止已映射按键的原始行为'))
+        Text(t_key('MappingSuppress'))
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
           .fontColor(DARK.TEXT);
-        Text(t('默认不阻止；没有可用映射目标时也不拦截。'))
+        Text(t_key('MappingGlobalHelp'))
           .fontSize(11)
           .fontColor(DARK.MUTED_TEXT)
           .margin({ top: 4 });
@@ -246,7 +248,7 @@ struct KeyboardMappingWindow {
   mapping_row_body(entry: KeyboardMappingEntry) {
     Row() {
       Column() {
-        Text(entry.key !== null ? keymap_key_display(entry.key.code) : t('WizardKeyStart'))
+        Text(entry.key !== null ? keymap_key_display(entry.key.code) : t_key('WizardKeyStart'))
             .fontSize(15)
             .fontWeight(FontWeight.Bold)
             .fontColor(ACCENT);
@@ -262,30 +264,30 @@ struct KeyboardMappingWindow {
           Toggle({ type: ToggleType.Switch, isOn: entry.enabled })
             .onChange((checked: boolean): void => { this.set_entry_enabled(entry.id, checked); });
           SecondaryButton({
-            label: t('编辑'),
+            label: t_key('MappingEdit'),
             minButtonWidth: 64,
             on_action: (): void => { this.edit_entry(entry); },
           })
           .margin({ left: 8 });
           SecondaryButton({
-            label: t('删除'),
+            label: t_key('MappingDelete'),
             minButtonWidth: 64,
             on_action: (): void => { this.pendingDeleteId = entry.id; },
           })
           .margin({ left: 8 });
         } else {
-          Text(t('确定删除该映射？'))
+          Text(t_key('WizardDiscardTitle'))
             .fontSize(12)
             .fontColor(WARNING)
             .margin({ right: 8 });
           SecondaryButton({
-            label: t('删除'),
+            label: t_key('MappingDelete'),
             minButtonWidth: 64,
             on_action: (): void => { this.remove_entry(entry.id); },
           })
           .margin({ left: 8 });
           SecondaryButton({
-            label: t('取消'),
+            label: t_key('Cancel'),
             minButtonWidth: 64,
             on_action: (): void => { this.pendingDeleteId = ''; },
           })
@@ -302,7 +304,7 @@ struct KeyboardMappingWindow {
     Column() {
       if (this.settings.mappings.length === 0) {
         Column() {
-          Text(t('暂无映射。点击「添加映射」开始。'))
+          Text(t_key('MappingEmpty'))
             .fontSize(13)
             .fontColor(DARK.MUTED_TEXT);
         }
@@ -322,13 +324,13 @@ struct KeyboardMappingWindow {
   content() {
     Column() {
       Row() {
-        Text(t('添加映射'))
+        Text(t_key('MappingAdd'))
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
           .fontColor(DARK.TEXT);
         Blank();
         PrimaryButton({
-          label: t('添加映射'),
+          label: t_key('MappingAdd'),
           minButtonWidth: 96,
           on_action: (): void => { this.add_entry(); },
         });
@@ -358,7 +360,7 @@ struct KeyboardMappingWindow {
           .layoutWeight(1);
       }
       PrimaryButton({
-        label: t('关闭'),
+        label: t_key('Close'),
         minButtonWidth: 96,
         on_action: (): void => { SubWindowHost.close(WINDOW_NAME); },
       });
@@ -372,8 +374,8 @@ struct KeyboardMappingWindow {
     Column() {
       SubWindowShell({
         windowName: WINDOW_NAME,
-        title: t('键盘映射'),
-        subtitle: t('把电脑按键映射成 iPhone 屏幕上的触摸动作（点按/长按/滑动等）。'),
+        title: t_key('MappingTitle'),
+        subtitle: t_key('MappingDescription'),
         gap: SUBWINDOW_ROW_GAP,
         hasNotice: false,
         hasFooter: false,

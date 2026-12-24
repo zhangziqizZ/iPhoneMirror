@@ -691,6 +691,59 @@ void RaopAudioSetVolume(void * /*cls*/, void * /*session*/, float volume,
 // 真正干活的一步：解码 + 上屏。**只在 g_video_thread 上跑**（见上面"视频：收包
 // 线程只入队"一节的说明）。因此它绝不取 g_mutex —— im_airplay_stop 是持 g_mutex
 // join 本线程的，取锁就会互等。
+// 将一批解码器输出的帧投递到预览渲染器，并累计上屏计数与端到端延迟（仅解码线程调用）。
+void PresentAirPlayFrames(std::vector<iPhoneMirror::media::DecodedFrame> &frames) {
+    int last_valid_idx = -1;
+    for (size_t i = 0; i < frames.size(); ++i) {
+        auto &frame = frames[i];
+        // present() 只是把帧投递给渲染线程（move 进去，避免每帧 1.7MB 拷贝），
+        // 所以"有没有像素"要在 move 之前问。
+        const bool has_pixels = !frame.nv12.empty();
+        if (has_pixels) last_valid_idx = static_cast<int>(i);
+        // ★ 延迟实测（1.0.56 改口径）：必须用**这一帧自己**对应输入包的到达
+        //   时刻，不能用本次 decode 传进去那个包的（packet.arrive_ms）。
+        //   1.0.55 起取帧是非阻塞的，出帧属于上一个包；拿 packet.arrive_ms 算
+        //   会系统性偏小一整个帧间隔 —— 帧率越低偏得越多，是个会骗人的数。
+        std::int64_t source_arrive_ms = 0;
+        if (has_pixels) {
+            const std::int64_t pts_us = frame.timestamp_100ns / 10;
+            // 先把"PTS 早于本帧、且永远不会出画面"的条目弹掉（被丢帧/解不出的），
+            // 再取队首——队首 PTS 相等才是真配对，对不上就记一次归因失败。
+            while (!g_inflight_stamps.empty() && g_inflight_stamps.front().pts_us < pts_us) {
+                g_inflight_stamps.pop_front();
+            }
+            if (!g_inflight_stamps.empty() && g_inflight_stamps.front().pts_us == pts_us) {
+                source_arrive_ms = g_inflight_stamps.front().arrive_ms;
+                g_inflight_stamps.pop_front();
+            } else {
+                g_video_latency_unmatched.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        // 只有解码器真正交出像素才算"通了"：空帧（OnError 后、缺参考帧等）不计。
+        if (has_pixels) {
+            g_decoded_frames.fetch_add(1, std::memory_order_relaxed);
+        }
+        // EMA 平滑避免单帧抖动把读数甩来甩去。归因失败的帧直接跳过——
+        // 不拿错误的分母凑出一个"看起来有值"的平均数。
+        if (source_arrive_ms > 0) {
+            const std::int64_t latency_ms = SteadyNowMs() - source_arrive_ms;
+            if (latency_ms >= 0 && latency_ms < 100000) {
+                g_video_latency_last_ms.store(latency_ms, std::memory_order_relaxed);
+                const std::int64_t prev =
+                    g_video_latency_avg_ms.load(std::memory_order_relaxed);
+                const std::int64_t ema =
+                    prev <= 0 ? latency_ms : (prev * 7 + latency_ms * 1) / 8;
+                g_video_latency_avg_ms.store(ema, std::memory_order_relaxed);
+            }
+        }
+    }
+    // 批量出帧时只投递最新一帧：中间的旧帧不再进入渲染队列反复覆盖，保证
+    // 画面显示的始终是解码器刚吐出的最新像素，端到端排队延迟压到最低。
+    if (last_valid_idx >= 0) {
+        OhosPreviewRenderer::instance().present(std::move(frames[last_valid_idx]));
+    }
+}
+
 void ProcessMirrorPacket(const MirrorPacket &packet) {
     // ① 先扫 NAL：既填账面，也把流里自带的 SPS/PPS 收成"现行参数集"。
     //    配置包同样扫 —— 它本来就该带参数集，收不到就是收不到，不替它假设。
@@ -781,68 +834,50 @@ void ProcessMirrorPacket(const MirrorPacket &packet) {
         SetError(e.what());
         return;
     }
-    for (auto &frame : frames) {
-        // present() 只是把帧投递给渲染线程（move 进去，避免每帧 1.7MB 拷贝），
-        // 所以"有没有像素"要在 move 之前问。
-        const bool has_pixels = !frame.nv12.empty();
-        // ★ 延迟实测（1.0.56 改口径）：必须用**这一帧自己**对应输入包的到达
-        //   时刻，不能用本次 decode 传进去那个包的（packet.arrive_ms）。
-        //   1.0.55 起取帧是非阻塞的，出帧属于上一个包；拿 packet.arrive_ms 算
-        //   会系统性偏小一整个帧间隔 —— 帧率越低偏得越多，是个会骗人的数。
-        std::int64_t source_arrive_ms = 0;
-        if (has_pixels) {
-            const std::int64_t pts_us = frame.timestamp_100ns / 10;
-            // 先把"PTS 早于本帧、且永远不会出画面"的条目弹掉（被丢帧/解不出的），
-            // 再取队首——队首 PTS 相等才是真配对，对不上就记一次归因失败。
-            while (!g_inflight_stamps.empty() && g_inflight_stamps.front().pts_us < pts_us) {
-                g_inflight_stamps.pop_front();
-            }
-            if (!g_inflight_stamps.empty() && g_inflight_stamps.front().pts_us == pts_us) {
-                source_arrive_ms = g_inflight_stamps.front().arrive_ms;
-                g_inflight_stamps.pop_front();
-            } else {
-                g_video_latency_unmatched.fetch_add(1, std::memory_order_relaxed);
-            }
-        }
-        OhosPreviewRenderer::instance().present(std::move(frame));
-        // 只有解码器真正交出像素才算"通了"：空帧（OnError 后、缺参考帧等）不计。
-        if (has_pixels) {
-            g_decoded_frames.fetch_add(1, std::memory_order_relaxed);
-        }
-        // EMA 平滑避免单帧抖动把读数甩来甩去。归因失败的帧直接跳过——
-        // 不拿错误的分母凑出一个"看起来有值"的平均数。
-        if (source_arrive_ms > 0) {
-            const std::int64_t latency_ms = SteadyNowMs() - source_arrive_ms;
-            if (latency_ms >= 0 && latency_ms < 100000) {
-                g_video_latency_last_ms.store(latency_ms, std::memory_order_relaxed);
-                const std::int64_t prev =
-                    g_video_latency_avg_ms.load(std::memory_order_relaxed);
-                const std::int64_t ema =
-                    prev <= 0 ? latency_ms : (prev * 7 + latency_ms * 1) / 8;
-                g_video_latency_avg_ms.store(ema, std::memory_order_relaxed);
-            }
-        }
-    }
+    PresentAirPlayFrames(frames);
+
 }
 
-// 镜像解码线程主体：等队列 → 取一个包 → 解码上屏。
+// 镜像解码线程主体：等新包 + 定时收解码器异步回调产出的就绪帧并即时上屏。
 void VideoDecodeLoop() {
     for (;;) {
         MirrorPacket packet;
+        bool has_packet = false;
+        bool should_stop = false;
         {
             std::unique_lock<std::mutex> lock(g_video_queue_mutex);
-            g_video_queue_cv.wait(lock, [] {
+            g_video_queue_cv.wait_for(lock, std::chrono::milliseconds(10), [] {
                 return g_video_thread_stop || !g_video_queue.empty();
             });
-            // 停机时把队列排干再退：已经收下的帧没必要白扔（参数集也一起排掉）。
-            if (g_video_queue.empty()) {
-                if (g_video_thread_stop) return;
-                continue;
+            if (!g_video_queue.empty()) {
+                packet = std::move(g_video_queue.front());
+                g_video_queue.pop_front();
+                has_packet = true;
+            } else if (g_video_thread_stop) {
+                should_stop = true;
             }
-            packet = std::move(g_video_queue.front());
-            g_video_queue.pop_front();
         }
-        ProcessMirrorPacket(packet);
+        if (has_packet) {
+            ProcessMirrorPacket(packet);
+        }
+        // 异步硬解在喂入返回之后才产出像素（OnNewOutputBuffer → decoded_）。
+        // 原实现只在下一次 ProcessMirrorPacket 里顺带取 decoded_，一旦源端少发/停发，
+        // 已解出的那一帧像素就永远躺在队列里不上屏（表现为「有像素1 但解码0输出」）。
+        // 这里每轮主动非阻塞取走全部就绪帧 present，10ms 内即可上屏且不引入输入延迟。
+        if (g_video_decoder) {
+            std::vector<iPhoneMirror::media::DecodedFrame> ready;
+            try {
+                ready = g_video_decoder->take_ready_frames();
+            } catch (...) {
+                ready.clear();
+            }
+            if (!ready.empty()) {
+                PresentAirPlayFrames(ready);
+            }
+        }
+        if (should_stop) {
+            return;
+        }
     }
 }
 
@@ -1138,7 +1173,7 @@ int im_airplay_start(const char *name, const char *password) {
     }
 
     const std::string device_name =
-        (name != nullptr && name[0] != '\0') ? name : "iPhoneMirror";
+        (name != nullptr && name[0] != '\0') ? name : "Mirract AirPlay";
 
     if (g_context.hwaddr[0] == 0 && g_context.hwaddr[1] == 0 &&
         g_context.hwaddr[2] == 0) {

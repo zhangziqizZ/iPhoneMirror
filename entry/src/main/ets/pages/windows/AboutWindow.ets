@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // AboutWindow.ets —— 子窗口：关于（应用信息 / 更新设置 / 诊断）
 //
 // 逐项对照上游 src/App/Windows/AboutWindow.xaml（189 行）
@@ -160,7 +162,7 @@ import { BusinessError } from '@ohos.base';
 import common from '@ohos.app.ability.common';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bundleManager, Want } from '@kit.AbilityKit';
-import { SegmentButton, SegmentButtonItemTuple, SegmentButtonOptions, UIContext, uiMaterial } from '@kit.ArkUI';
+import { SegmentButton, SegmentButtonItemTuple, SegmentButtonOptions, UIContext } from '@kit.ArkUI';
 import { fileIo, ReadTextOptions } from '@kit.CoreFileKit';
 import {
   SubWindowShell, SubWindowHost, SecondaryButton, PrimaryButton, RoundedTextBox,
@@ -173,12 +175,14 @@ import {
 import { FluentSymbol } from '../../common/FluentIcon';
 import { DEVELOPER_MODE_KEY, GLOW_ENABLED_KEY, GLOW_DEGRADED_KEY } from '../../common/WindowServices';
 import { save_developer_mode_preference } from '../../common/AppPreferences';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 import { open_first_run } from './FirstRunSetupWindow';
+import { open_license } from './LicenseWindow';
 import {
   UPDATE_OUTCOME_FAILED, UPDATE_OUTCOME_HAS_UPDATE, UPDATE_OUTCOME_NO_RELEASE,
   UPDATE_OUTCOME_UP_TO_DATE, UpdateCheckResult, check_latest_release,
 } from '../../common/GithubReleaseCheck';
+import pasteboard from '@ohos.pasteboard';
 
 const TAG: string = 'im_about';
 const DOMAIN: number = 0x0100;
@@ -199,13 +203,13 @@ export const SETTINGS_KEY_NOTIFY_STABLE: string = 'im.updateSettings.notifyStabl
 export const SETTINGS_KEY_NOTIFY_PRERELEASE: string = 'im.updateSettings.notifyPrereleaseReleases';
 
 /** 原版 GitHubReleaseClient 的三个链接（xaml.cs 里的字面量）。 */
-const GITHUB_REPO_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror';
-const GITHUB_RELEASES_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror/releases';
-const GITHUB_LICENSE_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror/blob/main/LICENSE';
+const GITHUB_REPO_URL: string = 'https://github.com/RayrenSX/iPhoneMirror';
+const GITHUB_RELEASES_URL: string = 'https://github.com/RayrenSX/iPhoneMirror/releases';
+const GITHUB_LICENSE_URL: string = 'https://github.com/RayrenSX/iPhoneMirror/blob/main/LICENSE';
 
 /** Strings（逐键标注）。 */
-const S_TITLE = (): string => t('关于');                                    // AboutTitle
-const S_SUBTITLE = (): string => t('应用信息、更新和诊断');// AboutSubtitle
+const S_TITLE = (): string => t_key('AboutTitle');                                    // AboutTitle
+const S_SUBTITLE = (): string => t_key('AboutSubtitle');// AboutSubtitle
 const S_DESCRIPTION = (): string => t('低延迟 iPhone 屏幕投射、录制、直播与虚拟摄像头。');// AboutDescription
 /**
  * 一个版本的更新记录（关于页「版本更新」展示的**最新一版**）。
@@ -241,117 +245,60 @@ export class ChangelogRelease {
  * 发新版本时**只替换这一个常量**（版本号、日期、条目整体换成新版），
  * 旧版条目不要往这里堆。
  */
-const LATEST_RELEASE: ChangelogRelease = new ChangelogRelease('1.1.1', '2026-11-07', [
-    '新增：iOS 有线文件浏览（AFC）—— 侧边栏「文件」入口直连 iPhone 内部存储，支持面包屑路径、目录进退、下载到沙箱 Downloads、删除、新建目录、重命名。链路自己实现（上游 Windows 版走 Apple AMDS 本地 socket，没有这条）',
-    '修复：usbmux 隧道被设备 RST —— 伪 TCP 头的 th_off 是 4 bit 数据偏移、占 tcphdr 高 4 位，20 字节头的正确编码是 0x50 而我们写的是 0x05，设备按高 4 位算出"头长 = 0"判为坏包直接 RST。已用 static_assert 把这条不变量钉死',
-    '修复：设备 SYN|ACK 的 seq 可能不是 0，确认号改为按设备 seq 计算（收到 SYN|ACK 时 tx_ack = seq + 1，收数据后 tx_ack = seq + len(payload)），不再假定设备 seq 为 0',
-    '新增：USB 第二通道 —— USB DDK 需要 ACCESS_DDK_USB 进签名 profile 的 ACL，外部安装拿不到；现在走 usbManager.requestRight 弹一次设备级授权窗（不查 ACL），getFileDescriptor 拿标准 usbfs 节点的 fd，native 直接在 fd 上做 bulk / 控制传输，授权一次长期有效',
-    '新增：认领 USB 接口后调用 clear_halt（USBDEVFS_CLEAR_HALT）重置主机侧 DATA toggle，避免重开链路时第一个包被静默丢弃',
-    '新增：收包按设备报的 th_off 切载荷（不再写死 20 字节），并按 (sport, dport) 校验连接配对 —— 设备同时开着别的连接时，串台的报文不再被误判成"本隧道被重置"',
-    '修复：真机上点首启向导弹 401 创建失败 —— 根因不是 createSubWindow 参数，而是页面没注册进 main_pages.json，setUIContent 在 LoadContent 阶段找不到路由。补注册 4 个漏掉的页面（首启向导 / 键盘映射编辑器 / 键盘映射 / 窗口风格设置），并给子窗口加 401 分级降级链',
-    '移除：安卓相关代码与本地终端 —— 删掉 ADB 探测与匹配常量、侧边栏「终端」入口、终端窗口页面与六个本地 shell native 导出，HAP 内 ADB / DeX / Miracast / 三星 关键字 0 命中；「文件」入口（iOS AFC）保留',
-    '新增：首启向导窗口、繁体中文（台湾）语言档、窗口风格设置窗口（独立预览窗口透明度 + 悬停不透明）、键盘映射管理器与编辑器向导、独立预览窗口改华为多屏协同风格（画面铺满 + 上下毛玻璃浮层栏）',
-    '修复：42 个 ArkTS 编译错误已清，hvigor assembleHap BUILD SUCCESSFUL',
-    '修复：i18n 表内重复键（"取消"与"下一步"在 ZH2EN/ZH2HK 各重复定义，前者被后者静默覆盖）',
-    '修复（原生）：USB 批量读按 memmap 实际容量裁剪长度 —— 驱动报出异常大的 transferedLength 时会越界读',
-    '修复（原生）：音频渲染器 set_volume/set_enabled 裸读句柄与 stop() 的 Release 并发即 UAF；帧可用通知与"持 capture_mutex 析构解码器"构成 ABBA —— 两处都改为锁内只摘指针、锁外销毁',
-    '依赖：新增 OpenSSL 3（libssloh.so.3 / libcryptooh.so.3）随 HAP 分发 —— AFC 的两条 TLS 会话需要，NDK 不带 OpenSSL',
+const LATEST_RELEASE: ChangelogRelease = new ChangelogRelease('1.1.2', '2026-11-07', [
+    '修复（许可）：许可证全文此前根本没随 HAP 分发（GPL §4 不达标）—— 七份文本全部打进包内 rawfile/licenses/（GPL-3.0 / 第三方声明 / OpenSSL Apache-2.0 / FDK AAC / AirPlayServer MIT / PlayFair GPL / Fluent System Icons MIT），配套 tools/sync_license_files.py --check 防止副本漂移',
+    '修复（许可）：Fluent System Icons 此前一份 MIT 文本都没有 —— 32 个 SVG 路径数据逐字编译进 FluentIcon.ets 随包分发，属 MIT 所说的 substantial portions，必须随分发保留版权与许可声明。已 vendored 上游 MIT 原文并随包分发',
+    '新增（许可）：应用内「关于 → 许可全文」窗口，可直接读七份许可文档；此前第三方声明在应用内完全不可达，只有个跳 GitHub 的链接（§5(d) 不达标）',
+    '修复（许可）：第三方声明里三条 vendored/... 路径指向不存在的目录，全部改成真实路径；FDK AAC 的许可指向 0 字节空文件 MODULE_LICENSE_FRAUNHOFER（AOSP 占位），改指 4447 字节完整版 NOTICE',
+    '修复（许可）：OpenSSL 此前只有头文件、一份许可文本都没有，补上 Apache-2.0 官方全文（§4(a) 不达标）',
+    '改进（许可）：关于页新增「许可与版权」区块 —— 版权行 + GPL-3.0-only 声明 + 无担保声明；README 的修改声明补上修改日期（§5(a) 要求 giving a relevant date）',
+    '改进（许可）：第三方声明补齐 FDK AAC 的三条硬约束 —— 无专利授权（GPL §11 不覆盖 AAC 专利）、不得收 copyright license fees、Fraunhofer 不得背书且修改版须标注',
+    '改进（许可）：57 个自有源文件补齐 SPDX-License-Identifier: GPL-3.0-only 头（上游拷贝的 cpp/Core 保持零改动），配套 tools/add_spdx_headers.py 可重复执行',
+    '修复（工具）：SPDX 补头脚本曾把 10 个 CRLF 文件的行尾整体改写成 LF —— git diff 因此把每个文件都报成几百行改动。已改为二进制读写并按原文件行尾生成前缀',
+    '改进（本地化）：新增的 23 条文案同步进英文与繁体中文语言档（两表各 334 key，无重复键）',
   ]);
 
-/** 「最新」标记文案（标在最新版本的版本行上）。 */
-const S_LATEST_TAG = (): string => t('最新');
-/** 「版本更新」区块标题（只展示最新一版的更新内容）。 */
-const S_WHATS_NEW = (): string => t('版本更新');
 
-/**
- * 最新一版的变更内容（「版本更新」区块的唯一一块）。
- *
- * ★ 只展示最新版本（用户 2026-11-07 要求）：应用内不再摊历史更新，
- *   所以这里不需要「按版本分组 + 折叠/展开」那套交互 —— 只有一块内容，
- *   直接铺开显示即可。
- */
-@Component
-struct ChangelogGroup {
-  @Prop version: string = '';
-  @Prop date: string = '';
-  @Prop items: string[] = [];
-
-  build(): void {
-    Column() {
-      Row() {
-        Text(this.version)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(DARK.TEXT);
-        Text(this.date)
-          .fontSize(11)
-          .fontColor(DARK.MUTED_TEXT)
-          .margin({ left: 8, top: 1 });
-        Text(S_LATEST_TAG())
-          .fontSize(10)
-          .fontColor(ON_ACCENT)   // 亮蓝 ACCENT 底上的文字走 ON_ACCENT token（Apple 口径：亮底深字）
-          .backgroundColor(ACCENT)
-          .borderRadius(4)
-          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          .margin({ left: 8 });
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-      .padding({ top: 11, bottom: 11 });
-
-      ForEach(this.items, (item: string): void => {
-        Row() {
-          Text('•')
-            .fontSize(12)
-            .fontColor(ACCENT)
-            .margin({ right: 8 });
-          Text(item)
-            .fontSize(12)
-            .fontColor(DARK.MUTED_TEXT)
-            .lineHeight(18)
-            .layoutWeight(1);
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Top)
-        .margin({ bottom: 4 });
-      }, (item: string): string => item);
-    }
-    .width('100%');
-  }
-}
-
-const S_UPDATE_STATUS_TITLE = (): string => t('更新状态');// UpdateStatusTitle
+const S_UPDATE_STATUS_TITLE = (): string => t_key('UpdateStatusTitle');// UpdateStatusTitle
 const S_UPDATE_STATUS_READY = (): string => t('可随时检查 GitHub Release 更新。');// UpdateStatusReady
-const S_CHECK_UPDATES = (): string => t('检查更新');// CheckForUpdates
-const S_CHANGELOG = (): string => t('更新日志');// Changelog
-const S_LICENSE = (): string => t('许可证信息');// LicenseInformation
+const S_CHECK_UPDATES = (): string => t_key('CheckForUpdates');// CheckForUpdates
+const S_CHANGELOG = (): string => t_key('Changelog');// Changelog
+const S_LICENSE = (): string => t_key('LicenseInformation');// LicenseInformation
+const S_LICENSE_FULL = (): string => t('许可全文');
+const S_LICENSE_SECTION = (): string => t('许可与版权');
+const S_COPYRIGHT_LINE = (): string =>
+  '© 2026 Mirract contributors · 衍生自 RayrenSX/iPhoneMirror';
+const S_LICENSE_LINE = (): string =>
+  '本作品以 GPL-3.0-only 发布；第三方组件各自保留其原始许可。';
+const S_WARRANTY_LINE = (): string =>
+  '本程序按「现状」提供，不附带任何明示或默示的担保，包括适销性与特定用途适用性的担保。';
 const S_TAB_ABOUT = (): string => t('关于');// AboutTitle（TabItem Header）
 
 /** 页签「无悬停」哨兵值（原版 SubWindowTabItem 的 IsMouseOver 触发器需要区分未悬停）。 */
 const NAV_TAB_NONE: number = -1;
-const S_TAB_UPDATE_SETTINGS = (): string => t('更新设置');// UpdateSettingsTitle
-const S_TAB_DIAGNOSTICS = (): string => t('诊断');// DiagnosticsTitle
-const S_UPDATE_SETTINGS_TITLE = (): string => t('更新设置');// UpdateSettingsTitle
-const S_UPDATE_SETTINGS_DESC = (): string => t('控制后台检查、自动下载、镜像加速和发布通道。');// UpdateSettingsDescription
-const S_CHECK_ON_STARTUP = (): string => t('启动时检查更新');// CheckOnStartup
-const S_AUTO_DOWNLOAD = (): string => t('发现更新后自动开始下载');// AutoDownloadUpdates
-const S_ALLOW_MIRROR = (): string => t('自动选择最快更新下载线路');// AllowUpdateMirrorFallback
+const S_TAB_UPDATE_SETTINGS = (): string => t_key('UpdateSettingsTitle');// UpdateSettingsTitle
+const S_TAB_DIAGNOSTICS = (): string => t_key('DiagnosticsTitle');// DiagnosticsTitle
+const S_UPDATE_SETTINGS_TITLE = (): string => t_key('UpdateSettingsTitle');// UpdateSettingsTitle
+const S_UPDATE_SETTINGS_DESC = (): string => t_key('UpdateSettingsDescription');// UpdateSettingsDescription
+const S_CHECK_ON_STARTUP = (): string => t_key('CheckOnStartup');// CheckOnStartup
+const S_AUTO_DOWNLOAD = (): string => t_key('AutoDownloadUpdates');// AutoDownloadUpdates
+const S_ALLOW_MIRROR = (): string => t_key('AllowUpdateMirrorFallback');// AllowUpdateMirrorFallback
 const S_ALLOW_MIRROR_DESC: string =
   '测试 GitHub 和全部镜像，仅对可达线路进行 256 KB 下载测速；下载内容仍必须通过官方' +
   '发布摘要中的 SHA-256 校验。';                                     // AllowUpdateMirrorFallbackDescription
-const S_NOTIFY_STABLE = (): string => t('提醒正式版更新');// NotifyStableReleases
-const S_NOTIFY_PRERELEASE = (): string => t('提醒 Beta 预览版更新');// NotifyPrereleaseReleases
-const S_DIAGNOSTICS_TITLE = (): string => t('诊断');// DiagnosticsTitle
+const S_NOTIFY_STABLE = (): string => t_key('NotifyStableReleases');// NotifyStableReleases
+const S_NOTIFY_PRERELEASE = (): string => t_key('NotifyPrereleaseReleases');// NotifyPrereleaseReleases
+const S_DIAGNOSTICS_TITLE = (): string => t_key('DiagnosticsTitle');// DiagnosticsTitle
 const S_DIAGNOSTICS_DESC: string =
   '应用错误、投屏核心和更新流程会写入本地日志，便于排查其他电脑上的问题。';  // DiagnosticsDescription
-const S_DIAGNOSTICS_LOCATION = (): string => t('日志位置');// DiagnosticsLocation
+const S_DIAGNOSTICS_LOCATION = (): string => t_key('DiagnosticsLocation');// DiagnosticsLocation
 const S_RETENTION: string =
   '日志自动限制为单文件 8–16 MB，并清理超过 14 天或总量超过 64 MB 的旧文件。';  // DiagnosticsRetentionSummary
-const S_OPEN_LOGS = (): string => t('打开日志目录');// OpenLogs
-const S_CLEAN_LOGS = (): string => t('清理日志和更新缓存');// CleanLogs
+const S_OPEN_LOGS = (): string => t_key('OpenLogs');// OpenLogs
+const S_CLEAN_LOGS = (): string => t_key('CleanLogs');// CleanLogs
 const S_LIVE_LOG = (): string => t('实时日志  ·  Ctrl+L');// LiveLogHeader
-const S_CLEAR_VIEW = (): string => t('清空视图');// ClearView
-const S_LOG_VIEW_CLEARED = (): string => t('日志视图已清空（不会删除磁盘日志）');// LogViewCleared
+const S_CLEAR_VIEW = (): string => t_key('ClearView');// ClearView
+const S_LOG_VIEW_CLEARED = (): string => t_key('LogViewCleared');// LogViewCleared
 /** DiagnosticsCleanedFormat：{0} 文件数 / {1} 释放体积 / {2} 跳过数。 */
 const S_CLEANED = (): string => t('清理完成：删除 %d 个文件，释放 %s；%d 个正在使用或无权限的文件已跳过。');
 /** DiagnosticsCleanupFailedFormat：{0} = 错误。 */
@@ -369,7 +316,7 @@ const S_UPDATE_STATUS_READY_ONLINE: string =
 const S_UPD_CHECKING = (): string => t('正在查询 GitHub Releases…');
 const S_UPD_CHECKING_LABEL = (): string => t('检查中…');
 const S_UPD_FAILED_PREFIX = (): string => t('无法检查更新：');
-const S_UPD_NEW_FOUND = (): string => t('发现新版本');
+const S_UPD_NEW_FOUND = (): string => t_key('UpdateWindowTitle');
 const S_UPD_PREVIEW = (): string => t('预览版');
 const S_UPD_GO_DOWNLOAD = (): string => t('点「更新日志」去 GitHub 下载。');
 const S_UPD_UP_TO_DATE = (): string => t('已是最新：本机 ');
@@ -679,7 +626,7 @@ struct AboutWindow {
 
   /** 当前页签下标：直接取 SegmentButton 回写的选中态，点击/拖拽都覆盖。 */
   private currentTabIndex(): number {
-    return this.aboutTabIndexes.length > 0 ? this.aboutTabIndexes[0] : ABOUT_TAB_INDEX;
+    return this.aboutTabIndexes.length > 0 && this.aboutTabIndexes[0] === 1 ? 1 : 0;
   }
   /**
    * 官方构造方式：SegmentButtonOptions 是 @Observed 类，**不能用对象字面量**（会触发
@@ -688,28 +635,28 @@ struct AboutWindow {
    * 同时 options 在 SegmentButton 里是 @ObjectLink，这里的字段必须是 @State（不能是普通成员）。
    */
   @State aboutTabOptions: SegmentButtonOptions = SegmentButtonOptions.capsule({
-    // buttons 的数组字面量要显式 as SegmentButtonItemTuple，否则
-    // arkts-no-noninferrable-arr-literals（元素类型不可推断）。
     buttons: [
-      { text: S_TAB_ABOUT() },
-      { text: S_TAB_UPDATE_SETTINGS() },
-      { text: S_TAB_DIAGNOSTICS() },
+      { text: t_key('AboutOverviewTitle') },
+      { text: t_key('SupportAuthor') },
     ] as SegmentButtonItemTuple,
     multiply: false,
-    // 关于窗口背景固定深色，未选中/选中文字保持浅色；选中背景与「检查更新」主按钮蓝色统一。
     fontColor: DARK.MUTED_TEXT,
     selectedFontColor: DARK.TEXT,
     selectedBackgroundColor: PRIMARY_ACTION,
   });
-  /**
-   * 官方沉浸光感材质（API 26 起 SegmentButtonOptions 新增 backgroundSystemMaterial）。
-   * 挂在胶囊底板上，得到系统「应用 | 元服务」那样的玻璃质感 + 光斑跟随。
-   */
-  private readonly tabMaterial: uiMaterial.ImmersiveMaterial = new uiMaterial.ImmersiveMaterial({
-    style: uiMaterial.ImmersiveStyle.REGULAR,
-    interactive: true,
-    lightEffect: { color: Color.White },
-  });
+
+  private refresh_about_tab_options(): void {
+    this.aboutTabOptions = SegmentButtonOptions.capsule({
+      buttons: [
+        { text: t_key('AboutOverviewTitle') },
+        { text: t_key('SupportAuthor') },
+      ] as SegmentButtonItemTuple,
+      multiply: false,
+      fontColor: DARK.MUTED_TEXT,
+      selectedFontColor: DARK.TEXT,
+      selectedBackgroundColor: PRIMARY_ACTION,
+    });
+  }
   @State versionText: string = 'v0.0.0';
   @State updateStatus: string = S_UPDATE_STATUS_READY_ONLINE;
   /** 「检查更新」是否正在查（按钮据此自禁用，避免连点打出好几个请求）。 */
@@ -724,8 +671,10 @@ struct AboutWindow {
   @State notifyStableReleases: boolean = true;
   @State notifyPrereleaseReleases: boolean = false;
   /**
-   * 开发者模式（调试入口，非持久化）：连点上方版本号 7 次开启，再点一次关闭。
-   * 开启后主界面空状态会显示有线链路诊断（原生/系统 USB/权限/环境/驱动/窗口）。
+   * 开发者模式（调试入口）：连点上方版本号 7 次开启，再点一次关闭。
+   * 2026-10-31 起持久化（save_developer_mode_preference），重开应用保持开启。
+   * 开启后主界面预览区右下角常驻「开发者详细信息」浮层（设备信息 / 投屏读数 /
+   * 原生·系统 USB·权限·环境·驱动·窗口诊断），等待设备 / 已连接 / 投屏中均可见。
    * 经 AppStorage 由 @StorageLink 跨窗口联动（关于子窗这里写 ↔ 主窗 Index 读）。
    */
   @StorageLink(DEVELOPER_MODE_KEY) devMode: boolean = false;
@@ -776,10 +725,12 @@ struct AboutWindow {
     try {
       // 打开时可直接指定页签（例如主界面「诊断」直达）：写进 selectedIndexes，
       // 正文区与蓝块都以它为唯一数据源。
-      this.aboutTabIndexes = [AppStorage.get<number>(ARG_KEY_TAB_INDEX) ?? ABOUT_TAB_INDEX];
+      const rawIdx: number = AppStorage.get<number>(ARG_KEY_TAB_INDEX) ?? 0;
+      this.aboutTabIndexes = [rawIdx === 1 ? 1 : 0];
+      this.refresh_about_tab_options();
       // 光感底板：backgroundSystemMaterial 是 API 26 新增的可写属性（Read-Only = No），
       // 放在这里赋值而不是塞进 capsule() 的构造参数，避开构造选项类型不含该字段的风险。
-      this.aboutTabOptions.backgroundSystemMaterial = this.tabMaterial;
+      // 原版无液态玻璃材质，移除
       this.checkOnStartup = AppStorage.get<boolean>(SETTINGS_KEY_CHECK_ON_STARTUP) ?? true;
       this.autoDownload = AppStorage.get<boolean>(SETTINGS_KEY_AUTO_DOWNLOAD) ?? false;
       this.allowMirrorFallback = AppStorage.get<boolean>(SETTINGS_KEY_ALLOW_MIRROR) ?? true;
@@ -804,16 +755,7 @@ struct AboutWindow {
     // 状态文案上（查不到 / 失败也都照实写）。为什么放在 aboutToAppear 而不是真的
     // App 启动：关于页才是用户看结果的地方，且这样不会给每次冷启动挂一次网络请求。
     // 版本号可能还没从 bundleManager 回来 ⇒ 延后 1.2 秒再查，避开"本机版号 0.0.0"。
-    if (this.checkOnStartup) {
-      this.startupCheckTimer = setTimeout((): void => {
-        try {
-          this.run_startup_update_check();
-        } catch (error) {
-          hilog.warn(DOMAIN, TAG, '启动时更新检查失败: %{public}s',
-            (error as BusinessError).message);
-        }
-      }, 1200);
-    }
+    this.startupCheckTimer = -1; // 用户要求：关于页不做自动更新检查
     // 首次刷新也要包住：它在 aboutToAppear 里同步执行，抛出去同样会终止应用。
     try {
       this.refresh_logs();
@@ -995,6 +937,22 @@ struct AboutWindow {
     open_url(GITHUB_LICENSE_URL);
   }
 
+  /**
+   * 打开随包许可全文查看器（LicenseWindow）。
+   *
+   * 与 on_license（跳 GitHub）并存：GitHub 上是**源码树里的**副本，本窗口读的是
+   * **打进 HAP 的**那份 —— GPL-3.0 §4 要求二进制分发随附许可证副本，副本在包里
+   * 就得让人能读到，否则等于没有。
+   */
+  private on_license_full(): void {
+    try {
+      open_license(this.ability_context() as common.Context);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, '打开许可全文失败: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
   /** 平台替换 5：不假装打开了文件管理器。 */
   private on_open_logs(): void {
     this.diagnosticStatus = S_OPEN_LOGS_REASON;
@@ -1028,349 +986,342 @@ struct AboutWindow {
   }
 
   // ── TabItem 1「关于」────────────────────────────────────────────────────
+  private copy_clipboard(text: string): void {
+    try {
+      const data: pasteboard.PasteData = pasteboard.createPlainTextData(text);
+      pasteboard.getSystemPasteboard().setData(data).then((): void => {
+        this.diagnosticStatus = t_key('LogCopy');
+      }).catch((): void => {});
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, '复制到剪贴板失败');
+    }
+  }
+
+  // ── TabItem 1「应用信息」AboutOverviewTitle（含 DiagnosticsCard，已按要求删除版本更新）──
   @Builder
   about_tab() {
     Scroll() {
       Column() {
-        // Grid：Col 88 图标 + Col * 文字
-        Row() {
-          AboutAppIcon();
-          Column() {
-            Text('iPhoneMirror')
-              .fontSize(21)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(DARK.TEXT)
-              .width('100%');
-            Text(this.versionText)
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(DARK.MUTED_TEXT)
-              .width('100%')
-              .margin({ top: 4 })
-              .onClick((): void => {
-                // 开发者模式调试入口：连点版本号 7 次开启，已开启时再点一次关闭。
-                // 2026-10-31 起持久化（save_developer_mode_preference）：开启后
-                // 重开应用仍保持，用户不必每次连点。
-                // 整段 try 包住：点击回调里抛异常没人接管，会把整个应用带崩。
-                try {
-                  if (this.devMode) {
-                    // 已开启 → 再点一次即关闭，并重置计数。
-                    this.devMode = false;
-                    AppStorage.setOrCreate<boolean>(DEVELOPER_MODE_KEY, false);
-                    save_developer_mode_preference(false);
-                    this.versionTapCount = 0;
-                  } else {
-                    this.versionTapCount += 1;
-                    if (this.versionTapCount >= 7) {
-                      this.devMode = true;
-                      AppStorage.setOrCreate<boolean>(DEVELOPER_MODE_KEY, true);
-                      save_developer_mode_preference(true);
-                      this.versionTapCount = 0;
-                    }
-                  }
-                } catch (error) {
-                  hilog.warn(DOMAIN, TAG, '版本号连点处理失败: %{public}s',
-                    (error as BusinessError).message);
-                }
-              });
-            Text(S_DESCRIPTION())
-              .fontSize(12)
-              .fontColor(DARK.MUTED_TEXT)
-              .lineHeight(18)
-              .width('100%')
-              .margin({ top: 6 });
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          .margin({ left: 20 });
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
-
-        // ── 版本更新（只展示最新一版）────────────────────────────────
-        // 应用内不展示历史更新（用户 2026-11-07 要求）：历史逐版记录在仓库
-        // CHANGELOG.md 与 GitHub Releases 里，页脚的「更新日志」按钮可跳转。
-        section_title(S_WHATS_NEW());
-        ChangelogGroup({
-          version: LATEST_RELEASE.version,
-          date: LATEST_RELEASE.date,
-          items: LATEST_RELEASE.items,
-        });
-
-        // Border Height 1 / BorderSoftBrush / Margin 0,20
-        Column()
-          .height(1)
-          .width('100%')
-          .backgroundColor(DARK.BORDER_SOFT)
-          .margin({ top: 20, bottom: 20 });
-
-        section_title(S_UPDATE_STATUS_TITLE());
-        Text(this.updateStatus)
-          .fontSize(12)
-          .fontColor(DARK.MUTED_TEXT)
-          .lineHeight(18)
-          .width('100%')
-          .margin({ top: 6, bottom: 14 });
-
-        // WrapPanel：四个按钮，都 Margin 0,0,8,8
-        Flex({ wrap: FlexWrap.Wrap }) {
-          PrimaryButton({
-            label: this.checkingUpdates ? S_UPD_CHECKING_LABEL() : S_CHECK_UPDATES(),
-            minButtonWidth: 138,
-            // 查询进行中禁用：连点会打出好几个 HTTP 请求，而每次结果都会覆盖上一版文案。
-            actionEnabled: !this.checkingUpdates,
-            on_action: (): void => { this.on_check_updates(); },
-          })
-            .margin({ right: 8, bottom: 8 });
-          SecondaryButton({
-            label: 'GitHub',
-            minButtonWidth: 96,
-            on_action: (): void => { this.on_github(); },
-          })
-            .margin({ right: 8, bottom: 8 });
-          SecondaryButton({
-            label: S_CHANGELOG(),
-            minButtonWidth: 108,
-            on_action: (): void => { this.on_changelog(); },
-          })
-            .margin({ right: 8, bottom: 8 });
-          SecondaryButton({
-            label: S_LICENSE(),
-            minButtonWidth: 118,
-            on_action: (): void => { this.on_license(); },
-          })
-            .margin({ right: 8, bottom: 8 });
-          // 首启向导：随时可重看（不依赖首启标记，见 FirstRunSetupWindow.ets）。
-          SecondaryButton({
-            label: t('首启向导'),
-            minButtonWidth: 108,
-            on_action: (): void => {
-              try {
-                open_first_run(this.ability_context() as common.Context);
-              } catch (error) {
-                hilog.warn(0x0000, 'im_about', '首启向导重开失败: %{public}s',
-                  (error as BusinessError).message);
-              }
-            },
-          })
-            .margin({ right: 8, bottom: 8 });
-        }
-        .width('100%');
-      }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%');
-    }
-    .width('100%')
-    // 三个页签原本挂在 TabContent 下（由它提供确定的可用高度，Scroll 才能滚动）。
-    // 现在改用自绘内容区（Column + layoutWeight），必须显式把高度交给 Scroll，
-    // 否则它会按内容高度伸展、滚不动。
-    .height('100%')
-    .scrollBar(BarState.Auto)
-    .align(Alignment.Top);
-  }
-
-  // ── TabItem 2「更新设置」────────────────────────────────────────────────
-  @Builder
-  update_settings_tab() {
-    Scroll() {
-      Column() {
-        section_title(S_UPDATE_SETTINGS_TITLE());
-        Text(S_UPDATE_SETTINGS_DESC())
-          .fontSize(12)
-          .fontColor(DARK.MUTED_TEXT)
-          .lineHeight(18)
-          .width('100%')
-          .margin({ top: 6, bottom: 18 });
-
-        SettingsToggle({
-          toggleLabel: S_CHECK_ON_STARTUP(),
-          checked: this.checkOnStartup,
-          on_toggle: (value: boolean): void => { this.checkOnStartup = value; },
-        });
-        SettingsToggle({
-          toggleLabel: S_AUTO_DOWNLOAD(),
-          checked: this.autoDownload,
-          on_toggle: (value: boolean): void => { this.autoDownload = value; },
-        });
-        SettingsToggle({
-          toggleLabel: S_ALLOW_MIRROR(),
-          checked: this.allowMirrorFallback,
-          on_toggle: (value: boolean): void => { this.allowMirrorFallback = value; },
-        });
-        // 原版 ToolTip=AllowUpdateMirrorFallbackDescription；ArkUI 无 ToolTip，
-        // 以常驻说明文字呈现同样内容（平台替换 10 的同族处理）。
+        // 应用信息卡（对应原版 Overview 左侧信息区）
         Column() {
-          hint_text(S_ALLOW_MIRROR_DESC);
+          Row() {
+            AboutAppIcon();
+            Column() {
+              Text('HarmonyPC')
+                .fontSize(21)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(DARK.TEXT)
+                .width('100%');
+              Text(this.versionText)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(DARK.MUTED_TEXT)
+                .width('100%')
+                .margin({ top: 4 })
+                .onClick((): void => {})
+              Text(t_key('AboutProjectMeta'))
+                .fontSize(11)
+                .fontColor(DARK.MUTED_TEXT)
+                .width('100%')
+                .margin({ top: 4 });
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            .margin({ left: 20 });
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          Text(t_key('AboutDescription'))
+            .fontSize(12)
+            .fontColor(DARK.MUTED_TEXT)
+            .lineHeight(18)
+            .width('100%')
+            .margin({ top: 12, bottom: 14 });
+
+          // 上游项目署名信息（作者 + 项目地址，地址可点击打开或长按复制）
+          Column() {
+            Row() {
+              Text('上游项目作者：')
+                .fontSize(12)
+                .fontColor(DARK.MUTED_TEXT);
+              Text('RayrenSX')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(DARK.TEXT)
+                .copyOption(CopyOptions.LocalDevice);
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .margin({ bottom: 6 });
+
+            Row() {
+              Text('上游项目地址：')
+                .fontSize(12)
+                .fontColor(DARK.MUTED_TEXT);
+              Text(GITHUB_REPO_URL)
+                .fontSize(12)
+                .fontColor(ACCENT)
+                .layoutWeight(1)
+                .copyOption(CopyOptions.LocalDevice)
+                .onClick((): void => { this.on_github(); });
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .margin({ bottom: 8 });
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .margin({ bottom: 4 });
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            SecondaryButton({
+              label: 'GitHub',
+              minButtonWidth: 96,
+              on_action: (): void => { this.on_github(); },
+            })
+              .margin({ right: 8, bottom: 8 });
+            SecondaryButton({
+              label: t_key('Changelog'),
+              minButtonWidth: 108,
+              on_action: (): void => { this.on_changelog(); },
+            })
+              .margin({ right: 8, bottom: 8 });
+            SecondaryButton({
+              label: t_key('LicenseInformation'),
+              minButtonWidth: 118,
+              on_action: (): void => { this.on_license_full(); },
+            })
+              .margin({ right: 8, bottom: 8 });
+            SecondaryButton({
+              label: t_key('SupportAuthor'),
+              minButtonWidth: 108,
+              on_action: (): void => { this.aboutTabIndexes = [1]; },
+            })
+              .margin({ right: 8, bottom: 8 });
+          }
+          .width('100%');
         }
         .width('100%')
-        .margin({ bottom: 14 });
-        SettingsToggle({
-          toggleLabel: S_NOTIFY_STABLE(),
-          checked: this.notifyStableReleases,
-          on_toggle: (value: boolean): void => { this.notifyStableReleases = value; },
-        });
-        SettingsToggle({
-          toggleLabel: S_NOTIFY_PRERELEASE(),
-          checked: this.notifyPrereleaseReleases,
-          toggleMarginBottom: 0,
-          on_toggle: (value: boolean): void => { this.notifyPrereleaseReleases = value; },
-        });
+        .padding(16)
+        .borderRadius(12)
+        .backgroundColor(DARK.PREVIEW_PANEL_ALT)
+        .border({ width: 1, color: DARK.BORDER_SOFT });
+
+        // 诊断卡（原版 DiagnosticsCard，位于应用信息页右列）
+        Column() {
+          section_title(t_key('DiagnosticsTitle'));
+          Text(t_key('DiagnosticsDescription'))
+            .fontSize(12)
+            .fontColor(DARK.MUTED_TEXT)
+            .lineHeight(18)
+            .width('100%')
+            .margin({ top: 6, bottom: 14 });
+
+          section_title(t_key('DiagnosticsLocation'));
+          RoundedTextBox({
+            text: this.diagnosticPath,
+            readOnly: true,
+            boxHeight: 40,
+          })
+            .margin({ top: 8, bottom: 12 });
+
+          Text(this.diagnosticStatus)
+            .fontSize(12)
+            .fontColor(DARK.MUTED_TEXT)
+            .lineHeight(18)
+            .width('100%')
+            .margin({ bottom: 12 });
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            PrimaryButton({
+              label: t_key('OpenLogs'),
+              minButtonWidth: 120,
+              on_action: (): void => { this.on_open_logs(); },
+            })
+              .margin({ right: 8, bottom: 8 });
+            SecondaryButton({
+              label: t_key('CleanLogs'),
+              minButtonWidth: 150,
+              on_action: (): void => { this.on_clean_logs(); },
+            })
+              .margin({ right: 8, bottom: 8 });
+          }
+          .width('100%');
+
+          Divider()
+            .color(DARK.BORDER_SOFT)
+            .margin({ top: 10, bottom: 14 });
+
+          Row() {
+            Text(t_key('LiveLogHeader'))
+              .fontSize(13)
+              .fontWeight(600)
+              .fontColor(DARK.TEXT)
+              .layoutWeight(1);
+            Text(t_key('LogCopy'))
+              .fontSize(12)
+              .fontColor(DARK.TEXT)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(8)
+              .border({ width: 1, color: DARK.BORDER_SOFT })
+              .margin({ right: 8 })
+              .onClick((): void => { this.copy_clipboard(this.logText); });
+            Text(t_key('ClearView'))
+              .fontSize(12)
+              .fontColor(DARK.TEXT)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(8)
+              .border({ width: 1, color: DARK.BORDER_SOFT })
+              .onClick((): void => { this.on_clear_view(); });
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          Scroll() {
+            Text(this.logText)
+              .fontSize(10)
+              .fontColor(DARK.PREVIEW_TEXT)
+              .fontFamily('monospace')
+              .width('100%')
+              .copyOption(CopyOptions.LocalDevice);
+          }
+          .width('100%')
+          .height(180)
+          .padding(10)
+          .margin({ top: 10 })
+          .borderRadius(8)
+          .backgroundColor(DARK.PREVIEW_CHROME)
+          .border({ width: 1, color: DARK.BORDER_SOFT })
+          .scrollBar(BarState.Auto)
+          .align(Alignment.Top);
+        }
+        .width('100%')
+        .padding(16)
+        .margin({ top: 14 })
+        .borderRadius(12)
+        .backgroundColor(DARK.PREVIEW_PANEL_ALT)
+        .border({ width: 1, color: DARK.BORDER_SOFT })
+        .alignItems(HorizontalAlign.Start);
       }
       .alignItems(HorizontalAlign.Start)
       .width('100%');
     }
     .width('100%')
-    // 三个页签原本挂在 TabContent 下（由它提供确定的可用高度，Scroll 才能滚动）。
-    // 现在改用自绘内容区（Column + layoutWeight），必须显式把高度交给 Scroll，
-    // 否则它会按内容高度伸展、滚不动。
     .height('100%')
     .scrollBar(BarState.Auto)
     .align(Alignment.Top);
   }
 
-  // ── TabItem 3「诊断」────────────────────────────────────────────────────
+  // ── TabItem 2「支持作者」DonationTab（原版 Donation* 文案键）──
   @Builder
-  diagnostics_tab() {
+  donation_tab() {
     Scroll() {
       Column() {
-        section_title(S_DIAGNOSTICS_TITLE());
-        Text(S_DIAGNOSTICS_DESC)
-          .fontSize(12)
-          .fontColor(DARK.MUTED_TEXT)
-          .lineHeight(18)
-          .width('100%')
-          .margin({ top: 6, bottom: 18 });
-
-        section_title(S_DIAGNOSTICS_LOCATION());
-        RoundedTextBox({
-          text: this.diagnosticPath,
-          readOnly: true,
-          boxHeight: 40,
-        })
-          .margin({ top: 9, bottom: 14 });
-
-        Text(this.diagnosticStatus)
-          .fontSize(12)
-          .fontColor(DARK.MUTED_TEXT)
-          .lineHeight(18)
-          .width('100%')
-          .margin({ bottom: 14 });
-
-        Flex({ wrap: FlexWrap.Wrap }) {
-          PrimaryButton({
-            label: S_OPEN_LOGS(),
-            minButtonWidth: 126,
-            on_action: (): void => { this.on_open_logs(); },
-          })
-            .margin({ right: 8, bottom: 8 });
-          SecondaryButton({
-            label: S_CLEAN_LOGS(),
-            minButtonWidth: 126,
-            on_action: (): void => { this.on_clean_logs(); },
-          })
-            .margin({ right: 8, bottom: 8 });
-        }
-        .width('100%');
-
-        // Border Height 1 / BorderSoftBrush / Margin 0,12,0,18
-        Column()
-          .height(1)
-          .width('100%')
-          .backgroundColor(DARK.BORDER_SOFT)
-          .margin({ top: 12, bottom: 18 });
-
-        // Grid：LiveLogHeader（左）+「清空视图」（右，Padding 10,5 / MinHeight 32 / 11）
-        Row() {
-          section_title(S_LIVE_LOG());
-          Row() {
-            Text(S_CLEAR_VIEW())
-              .fontSize(11)
-              .fontColor(DARK.TEXT);
-          }
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .constraintSize({ minHeight: 32 })
-          .borderRadius(10)   // Apple 圆角分级：32 高按钮 → 10（RADIUS_CONTROL），原 16 偏药丸
-          .border({ width: 1, color: DARK.BORDER })
-          .alignItems(VerticalAlign.Center)
-          .hoverEffect(HoverEffect.Highlight)
-          .onClick((): void => { this.on_clear_view(); });
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.SpaceBetween)
-        .alignItems(VerticalAlign.Center);
-
-        Text(this.liveLogPath)
-          .fontSize(10)
-          .fontColor(DARK.MUTED_TEXT)
-          .fontFamily('monospace')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .margin({ top: 10, bottom: 7 });
-
-        // Border PreviewChromeBrush / 圆角 10 / 内嵌只读 TextBox（Height 180）
-        Scroll() {
-          Text(this.logText)
-            .fontSize(10)
-            .fontColor(DARK.PREVIEW_TEXT)
-            .fontFamily('monospace')
+        Column() {
+          Text(t_key('DonationTitle'))
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(DARK.TEXT)
+            .width('100%');
+          Text(t_key('DonationFreeBadge'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(ACCENT)
             .width('100%')
-            .copyOption(CopyOptions.LocalDevice);
+            .margin({ top: 6 });
+          Text(t_key('DonationDescription'))
+            .fontSize(12)
+            .fontColor(DARK.MUTED_TEXT)
+            .lineHeight(18)
+            .width('100%')
+            .margin({ top: 8, bottom: 14 });
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            PrimaryButton({
+              label: t_key('DonationStarProject'),
+              minButtonWidth: 150,
+              on_action: (): void => { this.on_github(); },
+            })
+              .margin({ right: 8, bottom: 8 });
+            SecondaryButton({
+              label: t_key('DonationCopyProjectLink'),
+              minButtonWidth: 150,
+              on_action: (): void => { this.copy_clipboard(GITHUB_REPO_URL); },
+            })
+              .margin({ right: 8, bottom: 8 });
+          }
+          .width('100%');
         }
         .width('100%')
-        .height(180)
-        .padding(10)
-        .borderRadius(12)   // Apple 圆角分级：180 高日志文本区 → 12（RADIUS_CARD）
-        .backgroundColor(DARK.PREVIEW_CHROME)
-        .border({ width: 1, color: DARK.BORDER })
-        .scrollBar(BarState.Auto)
-        .align(Alignment.Top);
+        .padding(16)
+        .borderRadius(12)
+        .backgroundColor(DARK.PREVIEW_PANEL_ALT)
+        .border({ width: 1, color: DARK.BORDER_SOFT })
+        .alignItems(HorizontalAlign.Start);
+
+        Column() {
+          Text(t_key('DonationAntiResaleTitle'))
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(DARK.TEXT)
+            .width('100%')
+            .lineHeight(19);
+          Text(t_key('DonationAntiResaleNotice'))
+            .fontSize(12)
+            .fontColor(DARK.MUTED_TEXT)
+            .lineHeight(18)
+            .width('100%')
+            .margin({ top: 8 });
+          Text(t_key('DonationRecipientCheckHint'))
+            .fontSize(12)
+            .fontColor(DARK.MUTED_TEXT)
+            .lineHeight(18)
+            .width('100%')
+            .margin({ top: 10 });
+          Text(t_key('DonationVoluntaryHint'))
+            .fontSize(12)
+            .fontColor(DARK.MUTED_TEXT)
+            .lineHeight(18)
+            .width('100%')
+            .margin({ top: 10 });
+        }
+        .width('100%')
+        .padding(16)
+        .margin({ top: 14 })
+        .borderRadius(12)
+        .backgroundColor(DARK.PREVIEW_PANEL_ALT)
+        .border({ width: 1, color: DARK.BORDER_SOFT })
+        .alignItems(HorizontalAlign.Start);
       }
       .alignItems(HorizontalAlign.Start)
       .width('100%');
     }
     .width('100%')
-    // 三个页签原本挂在 TabContent 下（由它提供确定的可用高度，Scroll 才能滚动）。
-    // 现在改用自绘内容区（Column + layoutWeight），必须显式把高度交给 Scroll，
-    // 否则它会按内容高度伸展、滚不动。
     .height('100%')
     .scrollBar(BarState.Auto)
     .align(Alignment.Top);
   }
 
-  /**
-   * 正文区。原版 body 是 TabControl（`SubWindowTabControl`）。
-   * 页签行用官方 SegmentButton（@kit.ArkUI）：系统设置「应用 | 元服务」同款胶囊控件，
-   * 选中滑块 / hover 光斑（沉浸光感）/ 形变动画全部系统渲染；组件不支持通用属性，
-   * 宽度自动取满可用区域、按按钮个数等分，正好对应原版 UniformGrid Rows=1 的等宽行为。
-   * 原版 TabItem 样式（ModernControls.xaml：SemiBold 14 / Muted→Accent / SelectionBrush
-   * 选中底 / IconButtonHoverBrush 悬停底）交由系统胶囊控件自行呈现。
-   */
+  /** 原版 TabControl：两个 TabItem（应用信息 / 支持作者），Fluent 底部指示条样式。 */
   @Builder
   body() {
     Column() {
-      // SegmentButton 不支持通用属性（不能直接 .margin()），用容器包一层拿间距；
-      // 底部 12vp 让页签行与正文卡片拉开，视觉上页签整体上移。
       Column() {
         SegmentButton({
           options: this.aboutTabOptions,
           selectedIndexes: this.aboutTabIndexes,
-          // 官方属性动画（API 24+）：选中态切换的滑块过渡交给组件，不再自己 animateTo。
           enableStateAnimation: true,
         })
       }
       .width('100%')
-      .margin({ bottom: 12 })
+      .margin({ bottom: 12 });
 
-      // 内容区（原版 ContentPresenter Grid.Row=1）。三个 tab 自带 Scroll，
-      // 用 layoutWeight 占满剩余高度，它们才能正确滚动。
       Column() {
-        if (this.currentTabIndex() === ABOUT_TAB_INDEX) {
-          this.about_tab();
-        } else if (this.currentTabIndex() === UPDATE_SETTINGS_TAB_INDEX) {
-          this.update_settings_tab();
+        if (this.currentTabIndex() === 1) {
+          this.donation_tab();
         } else {
-          this.diagnostics_tab();
+          this.about_tab();
         }
       }
       .width('100%')

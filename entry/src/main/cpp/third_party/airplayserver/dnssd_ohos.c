@@ -32,6 +32,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+// AirPlay 接收端的配对身份。UxPlay 的 lib/dnssdint.h 与上游 Windows 的
+// src/WirelessHost/DnsSdAdvertisementPolicy.h 都宣告同一串常量。
+// 真机现象：mDNS 应答发出去了、iPhone 也不显示设备 —— 应答内容里
+// _airplay._tcp 少了 pw/pi（UxPlay 与 Windows 版都有）。补上这两项。
+#define IM_AIRPLAY_PI "2e388006-13ba-4041-9a67-25dd4a43d536"
+
 // ─────────────────────────── TXT 记录编码 ───────────────────────────
 // DNS-SD TXT = 一串 [1 字节长度][key 或 key=value]，总长 ≤ 65535，
 // 单条 ≤ 255。这里上限取 1024，AirPlay 的字段量远用不到。
@@ -398,6 +404,10 @@ dnssd_register_raop(dnssd_t *dnssd, const char *name, unsigned short port,
     im_txt_set(&txt, "sf", RAOP_SF);
     im_txt_set(&txt, "ft", features);
     im_txt_set(&txt, "am", GLOBAL_MODEL);
+    // rhd：iOS 用它判断接收端支持的 AirPlay 屏幕镜像版本。
+    // UxPlay（同样 RPiPlay 血统、iOS 26 可用）与上版 Windows 的
+    // DnsSdAdvertisementPolicy 都会宣告这一项；原版 dnssd.c 漏了。
+    im_txt_set(&txt, "rhd", "5.6.0.0");
 
     const int id = im_dnssd_queue_push(servname, "_raop._tcp", port,
         txt.buffer, txt.length);
@@ -432,6 +442,10 @@ dnssd_register_airplay(dnssd_t *dnssd, const char *name, unsigned short port,
     im_txt_set(&txt, "model", GLOBAL_MODEL);
     im_txt_set(&txt, "flags", RAOP_SF);
     im_txt_set(&txt, "vv", RAOP_VV);
+    // 上游 Windows 与 UxPlay 都会宣告 pw=false + pi；本文件原先直接沿用
+    // RPiPlay 的精简 TXT，缺这两项。iOS 26 的屏幕镜像浏览会据此过滤设备。
+    im_txt_set(&txt, "pw", "false");
+    im_txt_set(&txt, "pi", IM_AIRPLAY_PI);
 
     const int id = im_dnssd_queue_push(name, "_airplay._tcp", port,
         txt.buffer, txt.length);

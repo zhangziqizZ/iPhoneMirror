@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // AppPromptWindow.ets —— 子窗口 7/20：通用确认 / 告知提示框
 //
 // 逐项对照上游 src/App/Windows/AppPromptWindow.xaml（44 行）
@@ -62,7 +64,7 @@ import {
 } from '../../common/SubWindow';
 import { TEXT, DIALOG_SURFACE, SETTINGS_SECTION_CORNER, SETTINGS_SECTION_PADDING } from '../../common/Theme';
 import { WindowServices, PromptRequest } from '../../common/WindowServices';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_app_prompt';
 const DOMAIN: number = 0x0100;
@@ -91,7 +93,7 @@ const BODY_MAX_HEIGHT: number = 300;
 const S_CONTINUE = (): string => t('继续');// Continue
 const S_CLOSE = (): string => t('关闭');// Close
 const S_CANCEL = (): string => t('取消');         // Cancel
-const S_PREVIEW_TITLE = (): string => t('开发者提示预览');// DeveloperPreviewPromptTitle
+const S_PREVIEW_TITLE = (): string => t_key('DeveloperPreviewPromptTitle');// DeveloperPreviewPromptTitle
 const S_PREVIEW_BODY: string =
   '这是标准确认提示框的安全预览。确认和取消按钮不会执行应用操作。';  // DeveloperPreviewPromptBody
 

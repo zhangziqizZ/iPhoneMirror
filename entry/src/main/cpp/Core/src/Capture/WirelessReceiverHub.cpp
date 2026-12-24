@@ -1,5 +1,6 @@
 #include "Capture/WirelessReceiverHub.h"
 
+#include "HostCommon.h"
 #include "HttpUrl.h"
 #include "Audio/WasapiRenderer.h"
 #include "IpcProtocol.h"
@@ -12,12 +13,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <emmintrin.h>
 #include <filesystem>
 #include <format>
 #include <iterator>
 #include <stdexcept>
 
 namespace {
+
+std::atomic_uint64_t next_wireless_landscape_run{1};
+// Host generations restart when the child process is replaced. Tokens exposed
+// to the UI stay unique so an old button cannot control a new sender.
+std::atomic_uint64_t next_music_revision{1};
 
 HANDLE as_handle(void* value) noexcept { return static_cast<HANDLE>(value); }
 
@@ -57,17 +64,6 @@ std::wstring unique_ipc_suffix() {
     return std::format(L"{}-{}", GetCurrentProcessId(), text);
 }
 
-bool read_all(HANDLE pipe, void* destination, std::size_t size) noexcept {
-    auto* bytes = static_cast<std::uint8_t*>(destination);
-    while (size != 0) {
-        DWORD read{};
-        const auto request = static_cast<DWORD>(std::min<std::size_t>(size, 1024U * 1024U));
-        if (!ReadFile(pipe, bytes, request, &read, nullptr) || read == 0) return false;
-        bytes += read;
-        size -= read;
-    }
-    return true;
-}
 
 bool write_all(HANDLE pipe, const void* source, std::size_t size) noexcept {
     const auto* bytes = static_cast<const std::uint8_t*>(source);
@@ -159,6 +155,14 @@ std::wstring header_text(const char (&value)[Size]) {
 
 namespace iPhoneMirror::capture {
 
+// read_all is shared via HostCommon.h; pull it into this namespace so the
+// existing unqualified call sites resolve to host_common::read_all.
+using iPhoneMirror::host_common::read_all;
+
+void HandleDeleter::operator()(void* handle) const noexcept {
+    if (handle) CloseHandle(handle);
+}
+
 namespace detail {
 
 bool convert_i420_to_nv12(const wireless::MessageHeader& header,
@@ -189,18 +193,38 @@ bool convert_i420_to_nv12(const wireless::MessageHeader& header,
     const auto* y_plane = payload.data();
     const auto* u_plane = y_plane + header.plane_size[0];
     const auto* v_plane = u_plane + header.plane_size[1];
-    for (std::uint32_t row = 0; row < header.height; ++row)
-        std::copy_n(y_plane + static_cast<std::size_t>(row) * header.stride[0],
-            header.width, destination.data() + static_cast<std::size_t>(row) * stride);
-    auto* uv = destination.data() + y_bytes;
-    for (std::uint32_t row = 0; row < chroma_height; ++row) {
-        const auto* source_u = u_plane + static_cast<std::size_t>(row) * header.stride[1];
-        const auto* source_v = v_plane + static_cast<std::size_t>(row) * header.stride[2];
-        auto* output = uv + static_cast<std::size_t>(row) * stride;
-        for (std::uint32_t column = 0; column < chroma_width; ++column) {
+    if (header.stride[0] == stride && header.width == stride) {
+        std::copy_n(y_plane, y_bytes, destination.data());
+    } else {
+        for (std::uint32_t row = 0; row < header.height; ++row)
+            std::copy_n(y_plane + static_cast<std::size_t>(row) * header.stride[0],
+                header.width, destination.data() + static_cast<std::size_t>(row) * stride);
+    }
+
+    const auto interleave_chroma = [](const std::uint8_t* source_u, const std::uint8_t* source_v,
+        std::uint8_t* output, std::size_t samples) {
+        // SSE2 is part of the Windows x64 baseline. Padded rows are processed
+        // separately so neither the vector loads nor the tail include padding.
+        std::size_t column{};
+        for (; column + 16U <= samples; column += 16U) {
+            const auto u = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source_u + column));
+            const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source_v + column));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(output + column * 2U), _mm_unpacklo_epi8(u, v));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(output + column * 2U + 16U), _mm_unpackhi_epi8(u, v));
+        }
+        for (; column < samples; ++column) {
             output[column * 2U] = source_u[column];
             output[column * 2U + 1U] = source_v[column];
         }
+    };
+    auto* uv = destination.data() + y_bytes;
+    if (header.stride[1] == chroma_width && header.stride[2] == chroma_width) {
+        interleave_chroma(u_plane, v_plane, uv, static_cast<std::size_t>(chroma_width) * chroma_height);
+    } else {
+        for (std::uint32_t row = 0; row < chroma_height; ++row)
+            interleave_chroma(u_plane + static_cast<std::size_t>(row) * header.stride[1],
+                v_plane + static_cast<std::size_t>(row) * header.stride[2],
+                uv + static_cast<std::size_t>(row) * stride, chroma_width);
     }
     return true;
 }
@@ -289,8 +313,19 @@ void WirelessClientStream::set_identity(std::wstring name, bool connected) {
         if (!name.empty()) name_ = std::move(name);
         changed_connection = connected_ != connected;
         connected_ = connected;
+        if (changed_connection) {
+            // A new sender connection must establish its own rectangular
+            // reference. Subscriber reattachment does not enter this path.
+            screen_content_geometry_.reset();
+            landscape_run_ = 0;
+            if (!connected) {
+                product_type_.clear();
+                os_version_.clear();
+                screen_content_geometry_.configure(0, 0);
+            }
+        }
         if (changed_connection || !connected) {
-            snapshot_.state = connected ? State::Handshaking : State::WaitingForDevice;
+            snapshot_.state = connected ? State::Handshaking : State::Stopped;
             snapshot_.message = connected ? L"AirPlay connected: " + name_
                                           : L"AirPlay disconnected";
         }
@@ -303,6 +338,43 @@ void WirelessClientStream::set_metadata(
     std::scoped_lock lock(mutex_);
     if (!product_type.empty()) product_type_ = std::move(product_type);
     if (!os_version.empty()) os_version_ = std::move(os_version);
+    const auto* display = devices::find_apple_display(product_type_);
+    // Unknown models (including the synthetic CoreDevice external source)
+    // never enable screen-content normalization. Repeated metadata for the
+    // same known panel preserves the stream's established reference.
+    using Source = media::ScreenContentGeometry::Source;
+    screen_content_geometry_.configure(display ? display->width : 0,
+        display ? display->height : 0, product_type_ == L"iPhone19,4" ? Source::AirPlayDuo : Source::AirPlay);
+    if (display)
+        logging::write(std::format("wireless_display_catalog model={} panel={}x{} long_edge={}",
+            narrow(product_type_), display->width, display->height, display->height));
+}
+
+void WirelessClientStream::set_mirror_state(wireless::MirrorSenderState state) {
+    std::scoped_lock lock(mutex_);
+    if (!connected_) return;
+    if (state == wireless::MirrorSenderState::Reconnecting) landscape_run_ = 0;
+    mirror_state_ = state;
+    if (latest_frame_) snapshot_.state = State::Streaming;
+    snapshot_.message = state == wireless::MirrorSenderState::Paused
+        ? L"AirPlay video paused" : state == wireless::MirrorSenderState::Reconnecting
+        ? L"AirPlay video reconnecting" : L"Wireless mirroring";
+    fps_sample_time_ = std::chrono::steady_clock::now();
+    fps_sample_frames_ = snapshot_.video_frames;
+    snapshot_.fps = 0;
+}
+
+void WirelessClientStream::set_mirror_geometry(const wireless::MessageHeader& header) {
+    if (header.width == 0 || header.height == 0 || header.width > 16384 ||
+        header.height > 16384 || header.stride[0] == 0 || header.stride[1] == 0 ||
+        header.stride[0] > 16384 || header.stride[1] > 16384) return;
+    std::scoped_lock lock(mutex_);
+    if (!connected_) return;
+    source_width_ = header.stride[0]; source_height_ = header.stride[1];
+    output_width_ = header.width; output_height_ = header.height;
+    // Retain decoded dimensions and pixels until a new decoded frame arrives.
+    logging::write(std::format("wireless_geometry device_fp={} source={}x{} output={}x{}",
+        anonymous_label(id_), source_width_, source_height_, output_width_, output_height_));
 }
 
 WirelessDeviceSnapshot WirelessClientStream::device() const {
@@ -321,16 +393,40 @@ bool WirelessClientStream::connected() const {
 }
 
 void WirelessClientStream::attach(CapturePreferences preferences) {
+    bool reset_video{};
     {
         std::scoped_lock lock(mutex_);
+        reset_video = attachments_ == 0;
         ++attachments_;
-        snapshot_.state = connected_ ? State::Handshaking : State::WaitingForDevice;
-        snapshot_.message = connected_ ? L"AirPlay connected: " + name_
-                                       : L"Waiting for AirPlay device";
+        if (!connected_ || !latest_frame_) {
+            snapshot_.state = connected_ ? State::Handshaking : State::WaitingForDevice;
+            snapshot_.message = connected_ ? L"AirPlay connected: " + name_
+                                           : L"Waiting for AirPlay device";
+        }
     }
+    if (reset_video) reset_video_for_attach();
     set_target_fps(preferences.target_fps);
     set_audio_volume(preferences.audio_volume);
     set_audio_enabled(preferences.play_audio);
+}
+
+void WirelessClientStream::reset_video_for_attach() noexcept {
+    std::scoped_lock lock(mutex_);
+    // A local capture-session recovery must not blank an otherwise live
+    // AirPlay connection. Keep the last decoded frame visible while the
+    // subscriber is re-attached; the next frame will replace it and the
+    // format-change path below will clear it only when geometry really changes.
+    // This is deliberately different from a new device connection, where no
+    // frame exists yet and the counters should start from zero.
+    if (!latest_frame_) {
+        snapshot_.width = snapshot_.height = 0;
+        snapshot_.fps = snapshot_.latency_ms = 0;
+        snapshot_.video_frames = snapshot_.audio_packets = 0;
+        snapshot_.audio_sample_rate = snapshot_.audio_channels = 0;
+    }
+    started_at_ = std::chrono::steady_clock::now();
+    fps_sample_time_ = started_at_;
+    fps_sample_frames_ = snapshot_.video_frames;
 }
 
 void WirelessClientStream::detach() noexcept {
@@ -344,8 +440,19 @@ void WirelessClientStream::detach() noexcept {
 }
 
 Snapshot WirelessClientStream::snapshot() const {
+    return snapshot_at(std::chrono::steady_clock::now());
+}
+
+Snapshot WirelessClientStream::snapshot_at(std::chrono::steady_clock::time_point now) const {
     std::scoped_lock lock(mutex_);
-    return snapshot_;
+    auto result = snapshot_;
+    if (connected_ && latest_frame_ &&
+        mirror_state_ == wireless::MirrorSenderState::Active &&
+        now - latest_frame_->received_at >= std::chrono::seconds(5)) {
+        result.fps = 0;
+        result.message = L"AirPlay video stalled";
+    }
+    return result;
 }
 
 std::int64_t WirelessClientStream::latest_frame_timestamp() const {
@@ -359,13 +466,14 @@ std::shared_ptr<const media::DecodedFrame> WirelessClientStream::latest_frame() 
 }
 
 std::shared_ptr<const media::DecodedFrame> WirelessClientStream::next_render_frame() {
+    std::uint32_t delay{};
+    if (sync_audio_preview_.load(std::memory_order_relaxed) &&
+        play_audio_.load(std::memory_order_relaxed) && effective_audio_volume() > 0) {
+        std::scoped_lock lock(audio_mutex_);
+        if (audio_renderer_) delay = audio_renderer_->preview_delay_ms();
+    }
     std::scoped_lock lock(mutex_);
-    if (render_queue_.empty()) return nullptr;
-    auto frame = render_queue_.size() > 2 ? std::move(render_queue_.back())
-                                          : std::move(render_queue_.front());
-    if (render_queue_.size() > 2) render_queue_.clear();
-    else render_queue_.pop_front();
-    return frame;
+    return preview_audio_sync_.select(latest_frame_, delay);
 }
 
 std::shared_ptr<const AudioPacket> WirelessClientStream::next_audio_packet(
@@ -382,6 +490,17 @@ void WirelessClientStream::set_audio_enabled(bool enabled) noexcept {
     play_audio_.store(enabled, std::memory_order_relaxed);
     std::scoped_lock lock(audio_mutex_);
     if (audio_renderer_) audio_renderer_->set_enabled(enabled);
+}
+
+void WirelessClientStream::set_audio_playback_preferences(std::uint32_t buffer, bool sync) {
+    {
+        std::scoped_lock lock(audio_mutex_);
+        audio_buffer_ = buffer;
+        if (audio_renderer_) audio_renderer_->set_buffer(static_cast<audio::PlaybackBuffer>(buffer));
+    }
+    std::scoped_lock lock(mutex_);
+    sync_audio_preview_.store(sync, std::memory_order_relaxed);
+    if (!sync) preview_audio_sync_.clear();
 }
 
 void WirelessClientStream::set_audio_volume(float volume) noexcept {
@@ -416,7 +535,7 @@ std::uint32_t WirelessClientStream::target_fps() const noexcept {
 }
 
 void WirelessClientStream::publish_video(const wireless::MessageHeader& header,
-    std::span<const std::uint8_t> payload) {
+    std::span<const std::uint8_t> payload, bool external, std::optional<unsigned> device_turns) {
     const auto received_at = std::chrono::steady_clock::now();
     auto frame = std::make_shared<media::DecodedFrame>();
     if (!detail::convert_i420_to_nv12(header, payload, frame->nv12, frame->stride)) {
@@ -431,24 +550,86 @@ void WirelessClientStream::publish_video(const wireless::MessageHeader& header,
     frame->color.primaries = coremedia::ColorPrimaries::Bt709;
     frame->color.transfer = coremedia::TransferFunction::Bt709;
     frame->color.matrix = coremedia::MatrixCoefficients::Bt709;
-    frame->color.range = coremedia::ColorRange::Limited;
-    frame->timestamp_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        received_at - started_at_).count() / 100;
+    // AirPlay screen mirroring publishes full-range I420. Treating these
+    // samples as video-range expands light UI grays (for example 243) to 255.
+    frame->color.range = coremedia::ColorRange::Full;
     frame->received_at = received_at;
+    if (external && device_turns) {
+        // CoreDevice's raw built-in panel is ordinarily portrait even when
+        // SpringBoard is landscape. Landscape-encoded frames already have
+        // landscape pixels; preserve their orientation.
+        if (header.width < header.height && !media::detail::rotate_decoded_frame(*frame, *device_turns))
+            return;
+        if ((frame->width > frame->height) == ((*device_turns & 1U) != 0))
+            frame->device_orientation_turns = device_turns;
+    }
 
     std::scoped_lock lock(mutex_);
     // The hub can observe a frame concurrently with a disconnect callback.
     // Re-check the connection while holding the stream lock so a late frame
     // cannot repopulate a device that was just cleared.
     if (!connected_) return;
+    frame->timestamp_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        received_at - started_at_).count() / 100;
+    // The CoreDevice decoder crops and scales to the device's panel. The
+    // AirPlay black-margin detector would mistake legitimate dark content for padding.
+    const auto active_content = external ? std::nullopt : screen_content_geometry_.process(*frame);
+    // Track orientation on capture so previews cannot miss a brief portrait
+    // transition between two landscape frames of the same dimensions.
+    if (frame->width < frame->height) {
+        landscape_run_ = 0;
+    } else if (frame->width > frame->height) {
+        if (landscape_run_ == 0)
+            landscape_run_ = next_wireless_landscape_run.fetch_add(1, std::memory_order_relaxed);
+        frame->wireless_landscape_run = landscape_run_;
+    }
+    const bool active_content_changed = active_content != active_screen_content_ ||
+        (active_content && (active_screen_canvas_width_ != header.width ||
+            active_screen_canvas_height_ != header.height));
+    if (active_content_changed) {
+        // Keep encoded/negotiated geometry separate from the effective pixels
+        // published to every preview, export and input-coordinate consumer.
+        logging::write(std::format(
+            "wireless_active_area device_fp={} active={} decoded={}x{} rect={},{},{}x{} effective={}x{}",
+            anonymous_label(id_), active_content.has_value(), header.width, header.height,
+            active_content ? active_content->x : 0, active_content ? active_content->y : 0,
+            active_content ? active_content->width : header.width,
+            active_content ? active_content->height : header.height, frame->width, frame->height));
+        active_screen_content_ = active_content;
+        active_screen_canvas_width_ = header.width;
+        active_screen_canvas_height_ = header.height;
+    }
+    const bool format_changed = snapshot_.width != 0 && snapshot_.height != 0 &&
+        (snapshot_.width != frame->width || snapshot_.height != frame->height);
+    if (snapshot_.video_frames == 0 || format_changed) {
+        const auto* display = devices::find_apple_display(product_type_);
+        const bool panel_pixels = display &&
+            ((display->width == frame->width && display->height == frame->height) ||
+             (display->width == frame->height && display->height == frame->width));
+        logging::write(std::format(
+            "wireless_resolution model={} panel={}x{} decoded={}x{} effective={}x{} panel_pixels={} orientation={}",
+            narrow(product_type_), display ? display->width : 0, display ? display->height : 0,
+            header.width, header.height, frame->width, frame->height, panel_pixels,
+            frame->width == frame->height ? "unknown" :
+                frame->width > frame->height ? "landscape" : "portrait"));
+    }
+    if (format_changed) {
+        // Replace the retained frame atomically below, so all previews see
+        // the new orientation without draining frames with old geometry.
+        fps_sample_frames_ = snapshot_.video_frames;
+        fps_sample_time_ = received_at;
+        logging::write(std::format(
+            "wireless_video format_changed device_fp={} from={}x{} to={}x{}",
+            anonymous_label(id_), snapshot_.width, snapshot_.height,
+            frame->width, frame->height));
+    }
     latest_frame_ = frame;
-    render_queue_.push_back(frame);
-    const auto queue_limit = attachments_ == 0 ? 1U : 4U;
-    while (render_queue_.size() > queue_limit) render_queue_.pop_front();
+    preview_audio_sync_.publish(frame, sync_audio_preview_.load(std::memory_order_relaxed));
     snapshot_.state = State::Streaming;
     snapshot_.message = L"Wireless mirroring";
-    snapshot_.width = header.width;
-    snapshot_.height = header.height;
+    mirror_state_ = wireless::MirrorSenderState::Active;
+    snapshot_.width = frame->width;
+    snapshot_.height = frame->height;
     ++snapshot_.video_frames;
     const auto elapsed = std::chrono::duration<double>(received_at - fps_sample_time_).count();
     if (elapsed >= 0.5) {
@@ -477,20 +658,23 @@ void WirelessClientStream::publish_audio(const wireless::MessageHeader& header,
         if (!connected_) return;
         attached = attachments_ != 0;
         snapshot_.state = State::Streaming;
-        snapshot_.message = snapshot_.width == 0 || snapshot_.height == 0
-            ? L"AirPlay music streaming" : L"Wireless mirroring";
+        if (mirror_state_ == wireless::MirrorSenderState::Active)
+            snapshot_.message = snapshot_.width == 0 || snapshot_.height == 0
+                ? L"AirPlay music streaming" : L"Wireless mirroring";
         ++snapshot_.audio_packets;
         snapshot_.audio_sample_rate = header.sample_rate;
         snapshot_.audio_channels = header.channels;
     }
     if (attached) {
         std::scoped_lock lock(audio_mutex_);
+        bool has_video{};
         // detach() releases mutex_ before stopping the renderer. Re-check
         // attachments after taking audio_mutex_ to avoid creating a new
         // renderer in the gap between those two operations.
         {
             std::scoped_lock stream_lock(mutex_);
             if (!connected_ || attachments_ == 0) return;
+            has_video = latest_frame_ != nullptr;
         }
         auto packet = std::make_shared<AudioPacket>();
         packet->sequence = ++audio_output_sequence_;
@@ -503,9 +687,14 @@ void WirelessClientStream::publish_audio(const wireless::MessageHeader& header,
             audio_output_queue_.pop_front();
         const auto format_changed = audio_sample_rate_ != header.sample_rate ||
             audio_channels_ != header.channels || audio_bits_ != header.bits_per_sample;
-        if (format_changed || (!audio_renderer_ && !audio_renderer_failed_)) {
+        // Music can queue ahead to absorb network jitter. A live video preview
+        // shows the newest frame, so that same audio queue makes speech late.
+        // Audio may arrive before the first frame; switch on the next packet.
+        if (format_changed || audio_has_video_ != has_video ||
+            (!audio_renderer_ && !audio_renderer_failed_)) {
             audio_renderer_.reset();
             audio_renderer_failed_ = false;
+            audio_has_video_ = has_video;
             audio_sample_rate_ = header.sample_rate;
             audio_channels_ = header.channels;
             audio_bits_ = header.bits_per_sample;
@@ -523,7 +712,9 @@ void WirelessClientStream::publish_audio(const wireless::MessageHeader& header,
                 audio_renderer_ = std::make_unique<audio::WasapiRenderer>(format,
                     play_audio_.load(std::memory_order_relaxed),
                     effective_audio_volume(),
-                    audio::WasapiBufferingMode::NetworkJitter);
+                    has_video ? audio::WasapiBufferingMode::LowLatency :
+                                audio::WasapiBufferingMode::NetworkJitter,
+                    static_cast<audio::PlaybackBuffer>(audio_buffer_));
             } catch (const std::exception& error) {
                 audio_renderer_failed_ = true;
                 logging::write(std::format("wireless audio playback disabled for device_fp={}: {}",
@@ -538,8 +729,22 @@ void WirelessClientStream::clear_media() noexcept {
     {
         std::scoped_lock lock(mutex_);
         latest_frame_.reset();
-        render_queue_.clear();
+        preview_audio_sync_.clear();
         snapshot_.width = snapshot_.height = 0;
+        screen_content_geometry_.reset();
+        if (active_screen_content_) {
+            try {
+                logging::write(std::format(
+                    "wireless_active_area device_fp={} active=false reason=disconnected",
+                    anonymous_label(id_)));
+            } catch (...) {
+                // Best-effort diagnostics must never interrupt disconnect cleanup.
+            }
+            active_screen_content_.reset();
+        }
+        active_screen_canvas_width_ = active_screen_canvas_height_ = 0;
+        mirror_state_ = wireless::MirrorSenderState::Active;
+        source_width_ = source_height_ = output_width_ = output_height_ = 0;
         snapshot_.fps = snapshot_.latency_ms = 0;
         snapshot_.audio_sample_rate = snapshot_.audio_channels = 0;
     }
@@ -555,6 +760,7 @@ void WirelessClientStream::stop_audio_renderer() noexcept {
         audio_output_queue_.clear();
         audio_sample_rate_ = 0;
         audio_channels_ = audio_bits_ = 0;
+        audio_has_video_ = false;
         audio_renderer_failed_ = false;
     }
     renderer.reset();
@@ -563,11 +769,14 @@ void WirelessClientStream::stop_audio_renderer() noexcept {
 WirelessReceiverHub::~WirelessReceiverHub() { stop(); }
 
 void WirelessReceiverHub::start(std::wstring receiver_name, std::wstring host_path,
-    std::uint32_t width, std::uint32_t height, std::uint32_t frame_rate) {
+    std::uint32_t width, std::uint32_t height, std::uint32_t frame_rate,
+    std::uint32_t raop_port, bool media_only, std::wstring uxplay_path) {
+    if (!valid_raop_port(raop_port, media_only))
+        throw std::invalid_argument("Invalid RAOP port or conflict with AirPlay/DLNA port");
     std::scoped_lock lifecycle_lock(lifecycle_mutex_);
     // A crashed host leaves a signaled process handle and a joinable reader
     // thread behind. Reap that stale state before starting its replacement.
-    if (process_ && (WaitForSingleObject(as_handle(process_), 0) != WAIT_TIMEOUT ||
+    if (process_ && (WaitForSingleObject(as_handle(process_.get()), 0) != WAIT_TIMEOUT ||
             pipe_disconnected_.load(std::memory_order_acquire)))
         stop_locked();
     if (worker_.joinable() || playback_worker_.joinable() || process_) return;
@@ -591,57 +800,64 @@ void WirelessReceiverHub::start(std::wstring receiver_name, std::wstring host_pa
         0, security.get());
     if (pipe == INVALID_HANDLE_VALUE)
         throw std::runtime_error(std::format("CreateNamedPipe failed: {}", GetLastError()));
-    pipe_ = pipe;
+    pipe_.reset(pipe);
     SetLastError(ERROR_SUCCESS);
     const auto stop_event = CreateEventW(security.get(), TRUE, FALSE, stop_event_name_.c_str());
     const auto stop_event_error = GetLastError();
     if (!stop_event) {
-        CloseHandle(pipe);
-        pipe_ = nullptr;
+        pipe_.reset();
         throw std::runtime_error(std::format("CreateEvent failed: {}", stop_event_error));
     }
     if (stop_event_error == ERROR_ALREADY_EXISTS) {
         CloseHandle(stop_event);
-        CloseHandle(pipe);
-        pipe_ = nullptr;
+        pipe_.reset();
         throw std::runtime_error("AirPlay stop event name was already claimed");
     }
-    stop_event_ = stop_event;
+    stop_event_.reset(stop_event);
 
     auto command = quote_argument(host_path_) + L" --pipe " + quote_argument(pipe_name_) +
         L" --stop-event " + quote_argument(stop_event_name_) + L" --name " +
         quote_argument(receiver_name_) + L" --parent-pid " + std::to_wstring(GetCurrentProcessId()) +
         L" --width " + std::to_wstring(width) + L" --height " + std::to_wstring(height) +
         L" --fps " + std::to_wstring(frame_rate) +
-        L" --mode combined --raop-port 5001 --airplay-port 7001";
+        (media_only ? L" --mode media --raop-port " : L" --mode mirror --raop-port ") +
+        std::to_wstring(raop_port) +
+        (media_only ? L" --airplay-port 7011 --dlna-port 8090" : L" --airplay-port 7001");
+    if (!uxplay_path.empty()) command += L" --uxplay " + quote_argument(uxplay_path);
     STARTUPINFOW startup{.cb = sizeof(startup)};
     PROCESS_INFORMATION process{};
     const auto working_directory = std::filesystem::path(host_path_).parent_path().wstring();
     if (!CreateProcessW(host_path_.c_str(), command.data(), nullptr, nullptr, FALSE,
             CREATE_NO_WINDOW, nullptr, working_directory.c_str(), &startup, &process)) {
-        CloseHandle(stop_event);
-        CloseHandle(pipe);
-        stop_event_ = pipe_ = nullptr;
+        stop_event_.reset();
+        pipe_.reset();
         throw std::runtime_error(std::format("CreateProcess for wireless host failed: {}",
             GetLastError()));
     }
     CloseHandle(process.hThread);
-    process_ = process.hProcess;
+    process_.reset(process.hProcess);
     stopping_.store(false, std::memory_order_release);
     ready_.store(false, std::memory_order_release);
     pipe_disconnected_.store(false, std::memory_order_release);
     {
         std::scoped_lock lock(playback_mutex_);
         playback_update_ = {};
+        music_requests_.clear();
     }
-    logging::write(std::format(
-        "wireless_hub host_started pid={} receiver_fp={} capability={}x{}@{} "
-        "mode=combined host_file={}", process.dwProcessId,
-        anonymous_label(receiver_name_), width, height, frame_rate,
-        narrow(std::filesystem::path(host_path_).filename().wstring())));
-    worker_ = std::jthread([this](std::stop_token token) { run(token); });
-    playback_worker_ = std::jthread(
-        [this](std::stop_token token) { run_playback_writer(token); });
+    try {
+        logging::write(std::format(
+            "wireless_hub host_started pid={} receiver_fp={} capability={}x{}@{} "
+            "mode={} raop_port={} host_file={}", process.dwProcessId,
+            anonymous_label(receiver_name_), width, height, frame_rate,
+            media_only ? "media" : "mirror", raop_port,
+            narrow(std::filesystem::path(host_path_).filename().wstring())));
+        worker_ = std::jthread([this](std::stop_token token) { run(token); });
+        playback_worker_ = std::jthread(
+            [this](std::stop_token token) { run_playback_writer(token); });
+    } catch (...) {
+        stop_locked();
+        throw;
+    }
 }
 
 void WirelessReceiverHub::stop() noexcept {
@@ -653,15 +869,15 @@ void WirelessReceiverHub::stop_locked() noexcept {
     if (!worker_.joinable() && !playback_worker_.joinable() && !process_) return;
     stopping_.store(true, std::memory_order_release);
     ready_.store(false, std::memory_order_release);
-    if (stop_event_) SetEvent(as_handle(stop_event_));
+    if (stop_event_) SetEvent(as_handle(stop_event_.get()));
     if (playback_worker_.joinable()) {
         playback_worker_.request_stop();
         CancelSynchronousIo(playback_worker_.native_handle());
     }
     playback_condition_.notify_all();
     if (pipe_) {
-        CancelIoEx(as_handle(pipe_), nullptr);
-        DisconnectNamedPipe(as_handle(pipe_));
+        CancelIoEx(as_handle(pipe_.get()), nullptr);
+        DisconnectNamedPipe(as_handle(pipe_.get()));
     }
     if (worker_.joinable()) {
         worker_.request_stop();
@@ -669,21 +885,14 @@ void WirelessReceiverHub::stop_locked() noexcept {
     }
     if (playback_worker_.joinable()) playback_worker_.join();
     if (process_) {
-        if (WaitForSingleObject(as_handle(process_), 3000) == WAIT_TIMEOUT) {
-            TerminateProcess(as_handle(process_), 1);
-            WaitForSingleObject(as_handle(process_), 1000);
+        if (WaitForSingleObject(as_handle(process_.get()), 3000) == WAIT_TIMEOUT) {
+            TerminateProcess(as_handle(process_.get()), 1);
+            WaitForSingleObject(as_handle(process_.get()), 1000);
         }
-        CloseHandle(as_handle(process_));
-        process_ = nullptr;
+        process_.reset();
     }
-    if (stop_event_) {
-        CloseHandle(as_handle(stop_event_));
-        stop_event_ = nullptr;
-    }
-    if (pipe_) {
-        CloseHandle(as_handle(pipe_));
-        pipe_ = nullptr;
-    }
+    stop_event_.reset();
+    pipe_.reset();
     mark_all_disconnected();
     logging::write("wireless_hub stopped");
 }
@@ -691,7 +900,7 @@ void WirelessReceiverHub::stop_locked() noexcept {
 bool WirelessReceiverHub::running() const noexcept {
     std::scoped_lock lifecycle_lock(lifecycle_mutex_);
     return process_ && !pipe_disconnected_.load(std::memory_order_acquire) &&
-        WaitForSingleObject(as_handle(process_), 0) == WAIT_TIMEOUT;
+        WaitForSingleObject(as_handle(process_.get()), 0) == WAIT_TIMEOUT;
 }
 
 bool WirelessReceiverHub::ready() const noexcept {
@@ -730,10 +939,91 @@ MediaCastCommand WirelessReceiverHub::take_media_command() {
     return media_commands_.pop();
 }
 
+std::shared_ptr<const WirelessMusicSnapshot> WirelessReceiverHub::music(
+    std::wstring_view device_id) const {
+    std::scoped_lock lock(mutex_);
+    const auto it = music_sessions_.find(device_id);
+    if (it == music_sessions_.end() || !it->second.snapshot) return {};
+    const auto client = clients_.find(device_id);
+    return client != clients_.end() && client->second->connected()
+        ? it->second.snapshot : nullptr;
+}
+
+void WirelessReceiverHub::update_music(const wireless::MessageHeader& header,
+    const std::vector<std::uint8_t>& payload) {
+    using wireless::MessageType;
+    const auto id = header_text(header.device_id);
+    if (id.empty() || header.media_command_id == 0) return;
+    if (header.type == MessageType::MusicMetadata) {
+        if (header.stride[0] > wireless::MaxMusicTextBytes ||
+            header.stride[1] > wireless::MaxMusicTextBytes ||
+            header.stride[0] + header.stride[1] != payload.size()) return;
+    } else if (header.type == MessageType::MusicControlAvailability) {
+        if ((header.reserved & ~wireless::MusicControlFlags) || !payload.empty()) return;
+    } else if (payload.size() > wireless::MaxMusicArtworkBytes) {
+        return;
+    }
+
+    std::scoped_lock lock(mutex_);
+    auto& session = music_sessions_[id];
+    if (header.media_command_id < session.wire_generation ||
+        (header.media_command_id == session.wire_generation && !session.snapshot)) return;
+    if (header.media_command_id == session.wire_generation && header.type == MessageType::MusicArtwork) {
+        const auto& current = session.snapshot->artwork;
+        if ((!current && payload.empty()) || (current && *current == payload)) return;
+    }
+    auto next = std::make_shared<WirelessMusicSnapshot>();
+    if (header.media_command_id == session.wire_generation) {
+        *next = *session.snapshot;
+    } else {
+        next->generation = next_music_revision.fetch_add(1);
+    }
+    next->revision = next_music_revision.fetch_add(1);
+    if (header.type == MessageType::MusicMetadata) {
+        const auto artist = payload.begin() + header.stride[0];
+        next->title.assign(payload.begin(), artist);
+        next->artist.assign(artist, payload.end());
+    } else if (header.type == MessageType::MusicArtwork) {
+        next->artwork_revision = next->revision;
+        next->artwork = payload.empty() ? nullptr :
+            std::make_shared<const std::vector<std::uint8_t>>(payload);
+    } else {
+        next->control_flags = header.reserved;
+    }
+    session = {header.media_command_id, std::move(next)};
+}
+
+bool WirelessReceiverHub::request_music_control(std::wstring_view device_id,
+    std::uint64_t generation, wireless::MusicControlCommand command) {
+    if (!generation || command < wireless::MusicControlCommand::Previous ||
+        command > wireless::MusicControlCommand::Pause) return false;
+    wireless::MessageHeader header{.type = wireless::MessageType::MusicControlRequest};
+    {
+        std::scoped_lock lock(mutex_, playback_mutex_);
+        const auto it = music_sessions_.find(device_id);
+        const auto client = clients_.find(device_id);
+        if (stopping_.load() || !ready_.load() || music_requests_.size() >= 16 ||
+            it == music_sessions_.end() || !it->second.snapshot ||
+            it->second.snapshot->generation != generation || !it->second.snapshot->can_control() ||
+            client == clients_.end() || !client->second->connected()) return false;
+        const auto id = narrow(device_id);
+        if (id.empty() || id.size() >= sizeof(header.device_id)) return false;
+        std::copy(id.begin(), id.end(), header.device_id);
+        header.media_command_id = it->second.wire_generation;
+        header.reserved = static_cast<std::uint32_t>(command);
+        music_requests_.push_back(header);
+    }
+    playback_condition_.notify_one();
+    return true;
+}
+
 bool WirelessReceiverHub::update_media_playback(std::uint64_t command_id,
-    double duration, double position, double rate) noexcept {
+    double duration, double position, double rate,
+    wireless::MediaPlaybackState state) noexcept {
     if (!std::isfinite(duration) || !std::isfinite(position) || !std::isfinite(rate) ||
         command_id == 0 || duration < 0 || position < 0 ||
+        static_cast<std::uint32_t>(state) >
+            static_cast<std::uint32_t>(wireless::MediaPlaybackState::Completed) ||
         stopping_.load(std::memory_order_acquire) ||
         !ready_.load(std::memory_order_acquire)) return false;
     {
@@ -748,6 +1038,7 @@ bool WirelessReceiverHub::update_media_playback(std::uint64_t command_id,
         playback_update_.duration = duration;
         playback_update_.position = position;
         playback_update_.rate = rate;
+        playback_update_.state = state;
         playback_update_.pending = true;
     }
     playback_condition_.notify_one();
@@ -787,17 +1078,21 @@ void WirelessReceiverHub::run_playback_writer(std::stop_token stop_token) noexce
     while (!stop_token.stop_requested()) {
         PlaybackUpdate update;
         bool send_stop{};
+        std::optional<wireless::MessageHeader> music_request;
         {
             std::unique_lock lock(playback_mutex_);
             if (!playback_condition_.wait(lock, stop_token,
                     [this] { return playback_update_.pending ||
-                        playback_update_.stop_requested ||
+                        playback_update_.stop_requested || !music_requests_.empty() ||
                         pipe_disconnected_.load(std::memory_order_acquire); })) break;
             if (pipe_disconnected_.load(std::memory_order_acquire)) break;
             send_stop = playback_update_.stop_requested;
             if (send_stop) {
                 update.stop_command_id = playback_update_.stop_command_id;
                 playback_update_.stop_requested = false;
+            } else if (!music_requests_.empty()) {
+                music_request = music_requests_.front();
+                music_requests_.pop_front();
             } else {
                 update = playback_update_;
                 playback_update_.pending = false;
@@ -805,7 +1100,9 @@ void WirelessReceiverHub::run_playback_writer(std::stop_token stop_token) noexce
         }
 
         wireless::MessageHeader header;
-        if (send_stop) {
+        if (music_request) {
+            header = *music_request;
+        } else if (send_stop) {
             header.type = wireless::MessageType::MediaStopRequest;
             header.media_command_id = update.stop_command_id;
         } else {
@@ -814,9 +1111,10 @@ void WirelessReceiverHub::run_playback_writer(std::stop_token stop_token) noexce
             header.media_duration = update.duration;
             header.media_position = update.position;
             header.media_rate = update.rate;
+            header.reserved = static_cast<std::uint32_t>(update.state);
         }
         std::scoped_lock write_lock(pipe_write_mutex_);
-        if (!pipe_ || !write_all(as_handle(pipe_), &header, sizeof(header))) {
+        if (!pipe_ || !write_all(as_handle(pipe_.get()), &header, sizeof(header))) {
             if (!stopping_.load(std::memory_order_acquire))
                 logging::write("wireless_hub playback writer disconnected");
             ready_.store(false, std::memory_order_release);
@@ -832,8 +1130,8 @@ void WirelessReceiverHub::run_playback_writer(std::stop_token stop_token) noexce
 
 void WirelessReceiverHub::run(std::stop_token stop_token) noexcept {
     try {
-        const auto pipe = as_handle(pipe_);
-        const auto expected_process_id = process_ ? GetProcessId(as_handle(process_)) : 0;
+        const auto pipe = as_handle(pipe_.get());
+        const auto expected_process_id = process_ ? GetProcessId(as_handle(process_.get())) : 0;
         const auto connected = expected_process_id != 0 &&
             connect_expected_client(pipe, expected_process_id, stop_token);
         if (!connected) throw std::runtime_error("wireless host could not connect");
@@ -862,6 +1160,7 @@ void WirelessReceiverHub::handle_message(const wireless::MessageHeader& header,
     const std::vector<std::uint8_t>& payload) {
     switch (header.type) {
     case wireless::MessageType::Ready:
+        dlna_failed_.store((header.reserved & wireless::ReadyDlnaFailed) != 0);
         ready_.store(true, std::memory_order_release);
         logging::write("wireless_hub ready");
         break;
@@ -874,6 +1173,15 @@ void WirelessReceiverHub::handle_message(const wireless::MessageHeader& header,
         break;
     }
     case wireless::MessageType::Disconnected: {
+        {
+            std::scoped_lock lock(mutex_);
+            const auto it = music_sessions_.find(header_text(header.device_id));
+            if (it != music_sessions_.end()) {
+                if (header.media_command_id && header.media_command_id < it->second.wire_generation)
+                    break;
+                it->second.snapshot.reset();
+            }
+        }
         const auto stream = get_or_create(header, false);
         if (stream) {
             auto device = stream->device();
@@ -887,6 +1195,17 @@ void WirelessReceiverHub::handle_message(const wireless::MessageHeader& header,
     case wireless::MessageType::Video:
         if (const auto stream = find_connected(header)) stream->publish_video(header, payload);
         break;
+    case wireless::MessageType::MirrorState:
+        if (!payload.empty() || header.reserved >
+            static_cast<std::uint32_t>(wireless::MirrorSenderState::Reconnecting))
+            throw std::runtime_error("invalid mirror state");
+        if (const auto stream = find_connected(header))
+            stream->set_mirror_state(static_cast<wireless::MirrorSenderState>(header.reserved));
+        break;
+    case wireless::MessageType::MirrorGeometry:
+        if (!payload.empty()) throw std::runtime_error("invalid mirror geometry payload");
+        if (const auto stream = find_connected(header)) stream->set_mirror_geometry(header);
+        break;
     case wireless::MessageType::Audio:
         // Some RAOP-only senders begin publishing PCM without invoking the
         // wrapper's generic connected callback. A valid media packet still
@@ -896,6 +1215,11 @@ void WirelessReceiverHub::handle_message(const wireless::MessageHeader& header,
             if (const auto stream = get_or_create(header, true))
                 stream->publish_audio(header, payload);
         }
+        break;
+    case wireless::MessageType::MusicMetadata:
+    case wireless::MessageType::MusicArtwork:
+    case wireless::MessageType::MusicControlAvailability:
+        update_music(header, payload);
         break;
     case wireless::MessageType::Log:
         logging::write("airplay_host: " + std::string(
@@ -1066,8 +1390,13 @@ std::shared_ptr<WirelessClientStream> WirelessReceiverHub::get_or_create(
     std::shared_ptr<WirelessClientStream> stream;
     {
         std::scoped_lock lock(mutex_);
-        auto [position, inserted] = clients_.try_emplace(id);
-        if (inserted) position->second = std::make_shared<WirelessClientStream>(id, name);
+        auto position = clients_.find(id);
+        if (position == clients_.end()) {
+            // Construct before inserting so a bad_alloc never leaves a null
+            // entry that find_connected would later dereference.
+            auto created = std::make_shared<WirelessClientStream>(id, name);
+            position = clients_.emplace(id, std::move(created)).first;
+        }
         stream = position->second;
     }
     if (mark_connected) stream->set_identity(std::move(name), true);
@@ -1088,6 +1417,7 @@ void WirelessReceiverHub::mark_all_disconnected() noexcept {
     std::vector<std::shared_ptr<WirelessClientStream>> streams;
     {
         std::scoped_lock lock(mutex_);
+        music_sessions_.clear();
         for (const auto& [_, stream] : clients_) streams.push_back(stream);
     }
     for (const auto& stream : streams) stream->set_identity(stream->device().name, false);

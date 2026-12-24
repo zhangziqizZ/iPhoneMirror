@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { t } from './i18n';
 // DeviceViewModel.ets —— 设备视图模型的忠实搬用
 //

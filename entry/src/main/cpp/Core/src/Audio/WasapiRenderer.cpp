@@ -21,6 +21,11 @@ using Microsoft::WRL::ComPtr;
 namespace iPhoneMirror::audio {
 namespace {
 
+constexpr std::uint32_t LinearPcm = 0x6c70636dU; // 'lpcm'
+constexpr std::uint32_t PcmIsFloat = 1U << 0U;
+constexpr std::uint32_t PcmIsBigEndian = 1U << 1U;
+constexpr std::uint32_t PcmIsSignedInteger = 1U << 2U;
+constexpr std::uint32_t PcmIsNonInterleaved = 1U << 5U;
 // Older devices normally submit 1024-frame PCM packets. Newer devices can use
 // 2048 or 4096 frames, so these are lower bounds rather than fixed packet-count
 // assumptions. Runtime thresholds expand around the largest observed packet.
@@ -58,12 +63,89 @@ WAVEFORMATEX make_wave_format(const coremedia::AudioStreamBasicDescription& form
 
 } // namespace
 
-// The buffer layout and queue threshold policy moved verbatim to
-// Audio/PcmBufferPolicy.cpp; the WASAPI renderer keeps only endpoint plumbing.
+namespace detail {
+
+std::optional<WasapiBufferLayout> checked_wasapi_buffer_layout(
+    const coremedia::AudioStreamBasicDescription& format,
+    std::size_t minimum_capacity_frames) noexcept {
+    const bool pcm16_interleaved = format.format_id == LinearPcm &&
+        (format.format_flags & PcmIsFloat) == 0 &&
+        (format.format_flags & PcmIsBigEndian) == 0 &&
+        (format.format_flags & PcmIsSignedInteger) != 0 &&
+        (format.format_flags & PcmIsNonInterleaved) == 0 &&
+        std::isfinite(format.sample_rate) &&
+        format.sample_rate >= 8000.0 && format.sample_rate <= 192000.0 &&
+        format.channels_per_frame >= 1 && format.channels_per_frame <= 8 &&
+        format.bits_per_channel == 16 &&
+        format.bytes_per_frame == format.channels_per_frame * 2U;
+    if (!pcm16_interleaved) return std::nullopt;
+
+    const auto frames = std::max({std::size_t{8192}, minimum_capacity_frames,
+        static_cast<std::size_t>(format.sample_rate / 6.0)});
+    const auto align = static_cast<std::size_t>(format.bytes_per_frame);
+    if (frames > std::numeric_limits<std::size_t>::max() / align) {
+        return std::nullopt;
+    }
+    return WasapiBufferLayout{
+        .block_align = format.bytes_per_frame,
+        .capacity_frames = frames,
+        .capacity_bytes = frames * align,
+    };
+}
+
+WasapiQueueThresholds wasapi_queue_thresholds(
+    std::size_t maximum_packet_frames, std::size_t capacity_frames,
+    std::size_t endpoint_buffer_frames, std::size_t base_startup_frames,
+    std::size_t base_high_water_frames) noexcept {
+    if (capacity_frames == 0) return {};
+    const auto packet = std::min(maximum_packet_frames, capacity_frames);
+    const auto endpoint = std::min(endpoint_buffer_frames, capacity_frames);
+    const auto capped_add = [capacity_frames](std::size_t left,
+                                std::size_t right) noexcept {
+        if (left >= capacity_frames || right >= capacity_frames - left)
+            return capacity_frames;
+        return left + right;
+    };
+
+    auto startup = std::min(base_startup_frames, capacity_frames);
+    startup = std::max(startup, packet);
+    if (endpoint != 0) startup = std::max(startup, capped_add(packet, endpoint));
+
+    auto high_water = std::min(base_high_water_frames, capacity_frames);
+    high_water = std::max(high_water, capped_add(startup, packet));
+    return {
+        .startup_frames = startup,
+        .high_water_frames = std::max(startup, high_water),
+    };
+}
+
+WasapiEnqueuePlan plan_wasapi_enqueue(
+    std::size_t queued_frames, std::size_t incoming_frames,
+    std::size_t capacity_frames, WasapiQueueThresholds thresholds) noexcept {
+    if (capacity_frames == 0) return {};
+    auto queued = std::min(queued_frames, capacity_frames);
+    const auto incoming = std::min(incoming_frames, capacity_frames);
+    const auto startup = std::min(thresholds.startup_frames, capacity_frames);
+    const auto high_water = std::max({startup, incoming,
+        std::min(thresholds.high_water_frames, capacity_frames)});
+    std::size_t dropped{};
+
+    const auto permitted_existing = high_water - incoming;
+    if (queued > permitted_existing) {
+        dropped = queued - permitted_existing;
+        queued = permitted_existing;
+    }
+    return {
+        .drop_existing_frames = dropped,
+        .final_frames = queued + incoming,
+    };
+}
+
+} // namespace detail
 
 WasapiRenderer::WasapiRenderer(const coremedia::AudioStreamBasicDescription& format,
-    bool playback_enabled, float volume, WasapiBufferingMode buffering_mode)
-    : format_(format) {
+    bool playback_enabled, float volume, WasapiBufferingMode buffering_mode, PlaybackBuffer buffer)
+    : format_(format), buffering_mode_(buffering_mode) {
     const auto network_buffering = buffering_mode == WasapiBufferingMode::NetworkJitter;
     const auto base_layout = detail::checked_wasapi_buffer_layout(format);
     if (!base_layout) {
@@ -72,26 +154,13 @@ WasapiRenderer::WasapiRenderer(const coremedia::AudioStreamBasicDescription& for
             format.format_id, format.format_flags, format.sample_rate,
             format.channels_per_frame, format.bits_per_channel, format.bytes_per_frame));
     }
-    const auto minimum_capacity_frames = network_buffering
-        ? frames_for_duration(format.sample_rate, NetworkCapacityMilliseconds)
-        : 0;
-    const auto layout = network_buffering
-        ? detail::checked_wasapi_buffer_layout(format, minimum_capacity_frames)
-        : base_layout;
+    const auto layout = detail::checked_wasapi_buffer_layout(format,
+        frames_for_duration(format.sample_rate, NetworkCapacityMilliseconds));
     if (!layout) throw std::invalid_argument("WASAPI buffer size overflow");
     block_align_ = layout->block_align;
     capacity_frames_ = layout->capacity_frames;
     ring_.resize(layout->capacity_bytes);
-    base_startup_frames_ = network_buffering
-        ? frames_for_duration(format.sample_rate, NetworkStartupMilliseconds)
-        : BaseStartupFrames;
-    base_high_water_frames_ = network_buffering
-        ? frames_for_duration(format.sample_rate, NetworkHighWaterMilliseconds)
-        : BaseHighWaterFrames;
-    const auto thresholds = detail::wasapi_queue_thresholds(0, capacity_frames_, 0,
-        base_startup_frames_, base_high_water_frames_);
-    startup_frames_ = thresholds.startup_frames;
-    high_water_frames_ = thresholds.high_water_frames;
+    set_buffer(buffer);
 
     playback_enabled_.store(playback_enabled, std::memory_order_relaxed);
     const auto initial_volume = std::isfinite(volume) ? std::clamp(volume, 0.0F, 1.0F) : 1.0F;
@@ -108,14 +177,42 @@ WasapiRenderer::WasapiRenderer(const coremedia::AudioStreamBasicDescription& for
     }
     try {
         logging::write(std::format(
-            "wasapi source rate={} channels={} bits={} block_align={} capacity_frames={}",
+            "wasapi source rate={} channels={} bits={} block_align={} capacity_frames={} buffering={}",
             format.sample_rate, format.channels_per_frame, format.bits_per_channel,
-            block_align_, capacity_frames_));
+            block_align_, capacity_frames_, network_buffering ? "network_jitter" : "low_latency"));
         worker_ = std::jthread([this](std::stop_token token) { run(token); });
     } catch (...) {
         close_events();
         throw;
     }
+}
+
+void WasapiRenderer::set_buffer(PlaybackBuffer buffer) noexcept {
+    std::scoped_lock lock(queue_mutex_);
+    const auto previous = buffer_;
+    buffer_ = buffer;
+    const auto frames = [this](std::size_t milliseconds) {
+        return frames_for_duration(format_.sample_rate, milliseconds);
+    };
+    switch (buffer) {
+    case PlaybackBuffer::Low: base_startup_frames_ = frames(24); base_high_water_frames_ = frames(52); break;
+    case PlaybackBuffer::Normal: base_startup_frames_ = frames(64); base_high_water_frames_ = frames(100); break;
+    case PlaybackBuffer::High: base_startup_frames_ = frames(120); base_high_water_frames_ = frames(220); break;
+    default:
+        const auto network = buffering_mode_ == WasapiBufferingMode::NetworkJitter;
+        base_startup_frames_ = network ? frames(NetworkStartupMilliseconds) : BaseStartupFrames;
+        base_high_water_frames_ = network ? frames(NetworkHighWaterMilliseconds) : BaseHighWaterFrames;
+        break;
+    }
+    const auto thresholds = detail::wasapi_queue_thresholds(maximum_packet_frames_,
+        capacity_frames_, endpoint_buffer_frames_, base_startup_frames_, base_high_water_frames_);
+    startup_frames_ = thresholds.startup_frames;
+    high_water_frames_ = thresholds.high_water_frames;
+    if (previous != buffer) buffer_revision_.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint32_t WasapiRenderer::preview_delay_ms() const noexcept {
+    return active_.load(std::memory_order_relaxed) ? preview_delay_ms_.load(std::memory_order_relaxed) : 0;
 }
 
 WasapiRenderer::~WasapiRenderer() {
@@ -373,20 +470,16 @@ void WasapiRenderer::run_endpoint(std::stop_token token) {
         if (started) (void)client->Stop();
         started = false;
         active_.store(false, std::memory_order_relaxed);
+        preview_delay_ms_.store(0, std::memory_order_relaxed);
     };
     const auto write_available = [&](bool count_underrun) {
         UINT32 padding{};
         check(client->GetCurrentPadding(&padding), "get WASAPI padding");
         if (padding >= buffer_frames) return false;
         const UINT32 available = buffer_frames - padding;
-        const auto queued = queued_frames();
-        if (count_underrun && queued < available) {
-            const auto n = underruns_.fetch_add(1, std::memory_order_relaxed) + 1;
-            logging::write(std::format(
-                "wasapi underrun n={} requested={} queued={}",
-                n, available, queued));
-            return true;
-        }
+        // Consume a partial tail and fill the remainder with silence. Skipping
+        // GetBuffer here strands that tail until another source packet arrives
+        // and lets the endpoint run dry during a USB/network interruption.
         BYTE* destination{};
         check(render->GetBuffer(available, &destination), "get WASAPI render buffer");
         const auto copied = dequeue(destination, available);
@@ -404,6 +497,12 @@ void WasapiRenderer::run_endpoint(std::stop_token token) {
         }
         check(render->ReleaseBuffer(available, copied == 0
             ? AUDCLNT_BUFFERFLAGS_SILENT : 0), "release WASAPI render buffer");
+        const auto buffered = queued_frames() + padding + copied;
+        const auto measured = static_cast<std::uint32_t>(std::min(100.0,
+            buffered * 1000.0 / format_.sample_rate));
+        const auto previous = preview_delay_ms_.load(std::memory_order_relaxed);
+        preview_delay_ms_.store(copied == 0 ? 0U : previous == 0 ? measured :
+            (previous * 7 + measured + 4) / 8, std::memory_order_relaxed);
         rendered_frames_.fetch_add(copied, std::memory_order_relaxed);
         return copied < available;
     };
@@ -411,7 +510,6 @@ void WasapiRenderer::run_endpoint(std::stop_token token) {
     try {
         const HANDLE startup_events[] = {as_handle(stop_event_), as_handle(data_event_)};
         const HANDLE render_events[] = {as_handle(stop_event_), as_handle(render_event_)};
-        std::uint64_t rebuffer_events{};
         while (!token.stop_requested()) {
             while (!token.stop_requested()) {
                 bool ready{};
@@ -435,31 +533,35 @@ void WasapiRenderer::run_endpoint(std::stop_token token) {
             std::size_t startup_target{};
             std::size_t startup_high_water{};
             std::size_t startup_packet_max{};
+            std::uint32_t startup_revision{};
             {
                 std::scoped_lock lock(queue_mutex_);
                 startup_target = startup_frames_;
                 startup_high_water = high_water_frames_;
                 startup_packet_max = maximum_packet_frames_;
                 startup_depth = queued_frames_;
+                startup_revision = buffer_revision_.load(std::memory_order_relaxed);
             }
+            if (startup_depth < startup_target) continue;
             (void)write_available(false);
             check(client->Start(), "start WASAPI client");
             started = true;
             active_.store(true, std::memory_order_relaxed);
             logging::write(std::format(
-                "wasapi playback_started queue_frames={} buffered_before_start={} startup_frames={} high_water_frames={} packet_max={} rebuffer={}",
+                "wasapi playback_started queue_frames={} buffered_before_start={} startup_frames={} high_water_frames={} packet_max={}",
                 queued_frames(), startup_depth, startup_target, startup_high_water,
-                startup_packet_max, rebuffer_events));
+                startup_packet_max));
 
-            bool needs_rebuffer{};
             while (!token.stop_requested()) {
                 const auto wait = WaitForMultipleObjects(2, render_events, FALSE, 1000);
                 if (wait == WAIT_OBJECT_0) break;
                 if (wait == WAIT_OBJECT_0 + 1) {
-                    if (write_available(true)) {
-                        needs_rebuffer = true;
-                        break;
-                    }
+                    if (startup_revision != buffer_revision_.load(std::memory_order_relaxed)) break;
+                    // A network source can briefly arrive just below one
+                    // endpoint buffer. write_available() already fills the
+                    // remainder with silence; restarting WASAPI here causes
+                    // an audible click and a stop/start storm under jitter.
+                    (void)write_available(true);
                 } else if (wait == WAIT_TIMEOUT) {
                     throw std::runtime_error("WASAPI render event timed out");
                 } else {
@@ -467,14 +569,10 @@ void WasapiRenderer::run_endpoint(std::stop_token token) {
                         "WaitForMultipleObjects failed: {}", GetLastError()));
                 }
             }
-            if (!needs_rebuffer || token.stop_requested()) break;
+            if (token.stop_requested()) break;
 
             stop_client();
-            check(client->Reset(), "reset WASAPI after underrun");
-            ++rebuffer_events;
-            logging::write(std::format(
-                "wasapi rebuffer n={} queue={} startup={}", rebuffer_events,
-                queued_frames(), startup_frames_));
+            check(client->Reset(), "reset WASAPI after playback buffer changed");
         }
         stop_client();
     } catch (...) {

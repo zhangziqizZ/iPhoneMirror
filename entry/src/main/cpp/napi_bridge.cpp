@@ -20,7 +20,21 @@
 // surfaceId（getXComponentSurfaceId() 返回的十进制字符串），转成 uint64
 // 再当 void* 传下去，因此 CoreApi.h 的声明一个字都不用改。
 
+
 #include "iPhoneMirror/CoreApi.h"
+#include <functional>
+#include "OhosLegacyControlTypes.h"
+extern "C" {
+std::int32_t IM_CALL im_set_log_file(const char* path);
+std::int32_t IM_CALL im_start_reverse_control(const wchar_t* udid);
+std::int32_t IM_CALL im_stop_reverse_control();
+std::int32_t IM_CALL im_get_reverse_control_status(iPhoneMirror::ReverseControlStatus* status);
+std::int32_t IM_CALL im_send_touch(const iPhoneMirror::TouchPoint* points, std::uint32_t count);
+std::int32_t IM_CALL im_send_keyboard(const std::uint8_t* usages, std::uint32_t count, std::int32_t release_all);
+std::int32_t IM_CALL im_send_button(std::uint16_t usage_page, std::uint16_t usage_code, const char* state);
+}
+
+
 #include "Text/Utf.h"
 
 // AirPlay 接收端（鸿蒙宿主）与它的 mDNS 待办队列。
@@ -274,10 +288,61 @@ napi_value JsPairViaUsbFd(napi_env env, napi_callback_info info) {
         if (!iPhoneMirror::ohos::probe_usb_fd_alive(transport)) {
             iPhoneMirror::ohos_usb_diag::note(
                 "fd 探活失败：设备已重枚举，缓存 fd 已失效，要求重开通道");
+            // 登记表里那份 fd 已死，别让采集侧拿它去发 0x52。
+            iPhoneMirror::ohos_known_device::set_usb_fd(-1);
             fd_pairing_in_flight.store(false);
             napi_get_boolean(env, false, &out);
             return out;
         }
+    }
+
+    // 这个 fd 是 ArkTS 侧 usbManager 打开并缓存的 usbfs 描述符，配对期间已探活。
+    // 登记进设备注册表，供采集侧在 USB DDK 的 OH_Usb_ClaimInterface 失败时
+    // 绕开 DDK 发厂商 0x52（真机 claim 恒定返回 27400002）。native 不接管所有权。
+    iPhoneMirror::ohos_known_device::set_usb_fd(fd);
+
+    // ★ 已信任就不再重复配对（2026-11-12）★
+    // 心跳每 8 秒重新发起一轮 fd 配对，与 DDK 自动配对一起把诊断 tail（60 条）
+    // 刷满；采集链路日志（0x52 / 采集端点）被挤出去，用户截图里永远看不到
+    // 「点开始投屏」之后发生了什么。配对记录按 UDID 持久化，设备重连也无需
+    // 重新弹窗；这里仍登记好 fd（上面已做）供采集侧绕开 DDK 使用。
+    // 换设备时 set_udid 清 paired，新机照常发起。
+    //
+    // ★ 但「已信任」不等于「设备信息已读到」★
+    // 元数据探测与配对是**两件独立的事**：探测用的是只读 GetValue，不需要
+    // 再弹窗；配对成功并不代表探测成功（探测请求在真机上可能被拒/超时）。
+    //
+    // ★ 这里曾经是闭环的另一半 ★
+    // 早期实现在「paired==true」时直接 return，而元数据探测的唯一入口挂在
+    // 「配对成功」分支上 ⇒ 配对成功一次 ⇒ 探测永远不会再跑 ⇒ 设备清单里的
+    // 名称/型号/系统长期停在「—」。现在补一条独立的补探通道把它打破。
+    const auto known = iPhoneMirror::ohos_known_device::get();
+    if (known.paired) {
+        if (known.metadataProbed) {
+            fd_pairing_in_flight.store(false);
+            iPhoneMirror::ohos_usb_diag::note(
+                "fd 配对跳过：本机已被信任且设备信息已读到"
+                "（fd 已登记供采集使用）");
+            napi_get_boolean(env, true, &out);
+            return out;
+        }
+
+        // 已信任但还没读到设备信息：起后台线程独立补探（不发起配对）。
+        // 它走独立的 mux 实例，不与配对隧道共用，不会互相偷报文。
+        iPhoneMirror::ohos_usb_diag::note(
+            "fd 配对跳过：本机已被信任，但设备信息还没读到 —— 后台补探");
+        std::thread([fd]() {
+            try {
+                iPhoneMirror::ohos::probe_device_metadata_fd(fd);
+            } catch (...) {
+                iPhoneMirror::ohos_usb_diag::note("设备信息补探过程抛出异常，已忽略");
+            }
+            // 无论成败都放行下一轮。
+            fd_pairing_in_flight.store(false);
+        }).detach();
+
+        napi_get_boolean(env, true, &out);
+        return out;
     }
 
     iPhoneMirror::ohos_usb_diag::note("fd 配对入口：已接受，后台发起配对");
@@ -504,11 +569,136 @@ napi_value JsStopCapture(napi_env env, napi_callback_info /*info*/) {
     return int32_result(env, im_stop_capture());
 }
 
+namespace {
+
+struct ImAsyncIntWork {
+    napi_env env = nullptr;
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::function<std::int32_t()> task;
+    std::int32_t result = 0;
+};
+
+void ImAsyncIntExecute(napi_env /*env*/, void* data) {
+    auto* ctx = static_cast<ImAsyncIntWork*>(data);
+    if (ctx != nullptr && ctx->task) {
+        ctx->result = ctx->task();
+    }
+}
+
+void ImAsyncIntComplete(napi_env env, napi_status status, void* data) {
+    auto* ctx = static_cast<ImAsyncIntWork*>(data);
+    if (ctx == nullptr) return;
+    if (status == napi_ok) {
+        napi_value out = nullptr;
+        napi_create_int32(env, ctx->result, &out);
+        napi_resolve_deferred(env, ctx->deferred, out);
+    } else {
+        napi_value err = nullptr;
+        napi_create_string_utf8(env, "native async work failed", NAPI_AUTO_LENGTH, &err);
+        napi_reject_deferred(env, ctx->deferred, err);
+    }
+    napi_delete_async_work(env, ctx->work);
+    delete ctx;
+}
+
+napi_value MakeAsyncIntPromise(napi_env env, std::function<std::int32_t()> task,
+    const char* work_name) {
+    napi_value promise = nullptr;
+    napi_deferred deferred = nullptr;
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok) {
+        return int32_result(env,
+            static_cast<std::int32_t>(iPhoneMirror::Result::InternalError));
+    }
+    auto* ctx = new ImAsyncIntWork();
+    ctx->env = env;
+    ctx->deferred = deferred;
+    ctx->task = std::move(task);
+    napi_value workName = nullptr;
+    napi_create_string_utf8(env, work_name, NAPI_AUTO_LENGTH, &workName);
+    if (napi_create_async_work(env, nullptr, workName, ImAsyncIntExecute,
+        ImAsyncIntComplete, ctx, &ctx->work) != napi_ok) {
+        delete ctx;
+        napi_value err = nullptr;
+        napi_create_string_utf8(env, "create_async_work failed", NAPI_AUTO_LENGTH, &err);
+        napi_reject_deferred(env, deferred, err);
+        return promise;
+    }
+    if (napi_queue_async_work(env, ctx->work) != napi_ok) {
+        napi_delete_async_work(env, ctx->work);
+        delete ctx;
+        napi_value err = nullptr;
+        napi_create_string_utf8(env, "queue_async_work failed", NAPI_AUTO_LENGTH, &err);
+        napi_reject_deferred(env, deferred, err);
+        return promise;
+    }
+    return promise;
+}
+
+} // namespace
+
+// ArkTS: startCaptureWithOptionsAsync(udid, options) -> Promise<number>
+// 参数校验与解析仍在 UI 线程完成，握手/配对/会话启动放到 libuv worker 线程执行。
+napi_value JsStartCaptureWithOptionsAsync(napi_env env, napi_callback_info info) {
+    const std::int32_t invalid =
+        static_cast<std::int32_t>(iPhoneMirror::Result::InvalidArgument);
+    std::size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok ||
+        argc < 2) {
+        return int32_result(env, invalid);
+    }
+    std::string udid;
+    if (!value_string(env, args[0], udid)) {
+        return int32_result(env, invalid);
+    }
+    iPhoneMirror::CaptureOptions options{};
+    options.struct_size = sizeof(iPhoneMirror::CaptureOptions);
+    options.api_version = iPhoneMirror::ApiVersion;
+    double volume = 0.0;
+    std::uint32_t play_audio = 1;
+    std::uint32_t advanced_width = 0;
+    std::uint32_t advanced_height = 0;
+    if (!object_u32(env, args[1], "requestedWidth", options.requested_width) ||
+        !object_u32(env, args[1], "requestedHeight", options.requested_height) ||
+        !object_u32(env, args[1], "targetFps", options.target_fps) ||
+        !object_u32(env, args[1], "playAudio", play_audio) ||
+        !object_number(env, args[1], "audioVolume", volume) ||
+        !object_u32(env, args[1], "usbWidth", advanced_width) ||
+        !object_u32(env, args[1], "usbHeight", advanced_height) ||
+        !object_u32(env, args[1], "usbProjectionMode", options.reserved[2]) ||
+        !object_u32(env, args[1], "decoderPreference", options.reserved[3]) ||
+        !object_u32(env, args[1], "colorOutputPreference", options.reserved[4])) {
+        return int32_result(env, invalid);
+    }
+    options.play_audio = play_audio != 0 ? 1 : 0;
+    options.audio_volume = static_cast<float>(volume);
+    options.reserved[0] = advanced_width;
+    options.reserved[1] = advanced_height;
+    std::wstring wide = utf8_to_wide(udid);
+    return MakeAsyncIntPromise(env, [wide, options]() mutable -> std::int32_t {
+        return im_start_capture_with_options(wide.c_str(), &options);
+    }, "im_start_capture_with_options_async");
+}
+
+napi_value JsStopCaptureAsync(napi_env env, napi_callback_info /*info*/) {
+    return MakeAsyncIntPromise(env, []() -> std::int32_t {
+        return im_stop_capture();
+    }, "im_stop_capture_async");
+}
+
+
 // 返回 { state, width, height, fps, latencyMs, videoFrames, audioPackets,
 //        message }。state 与 ABI 的 CaptureState 同值（Idle=0 …
 //        Streaming=4 … Error=7），C ABI 失败时返回 { state: -1, message }。
 napi_value JsGetCaptureStatus(napi_env env, napi_callback_info /*info*/) {
     iPhoneMirror::CaptureStatus status{};
+    // 与 JsGetEnvironment / JsStartCaptureWithOptions 一致：C ABI 第一件事就是
+    // 校验 struct_size == sizeof(...)。漏填会让**每轮**状态轮询都返回
+    // InvalidArgument，ArkTS 侧 state 恒为 -1 ⇒ has_capture_session() 永远
+    // false（按钮不切换、状态跃迁被跳过、预览/托盘逻辑全判无会话），lastError()
+    // 还会被反复刷成「CaptureStatus 结构版本不匹配」，盖掉真正的失败原因。
+    status.struct_size = sizeof(iPhoneMirror::CaptureStatus);
     const std::int32_t result = im_get_capture_status(&status);
     const std::string message = wide_to_utf8(status.message);
 
@@ -747,6 +937,45 @@ napi_value JsAirPlayStop(napi_env env, napi_callback_info /*info*/) {
     napi_value undefined = nullptr;
     napi_get_undefined(env, &undefined);
     return undefined;
+}
+
+napi_value JsAirPlayStartAsync(napi_env env, napi_callback_info info) {
+    napi_value args[2] = {nullptr, nullptr};
+    if (!args_get(env, info, 2, args)) {
+        return int32_result(env,
+            static_cast<std::int32_t>(iPhoneMirror::Result::InvalidArgument));
+    }
+    std::string name;
+    std::string password;
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, args[0], &type) == napi_ok && type == napi_string) {
+        std::size_t length = 0;
+        if (napi_get_value_string_utf8(env, args[0], nullptr, 0, &length) == napi_ok) {
+            name.assign(length + 1, '\0');
+            std::size_t written = 0;
+            napi_get_value_string_utf8(env, args[0], name.data(), name.size(), &written);
+            name.resize(written);
+        }
+    }
+    if (napi_typeof(env, args[1], &type) == napi_ok && type == napi_string) {
+        std::size_t length = 0;
+        if (napi_get_value_string_utf8(env, args[1], nullptr, 0, &length) == napi_ok) {
+            password.assign(length + 1, '\0');
+            std::size_t written = 0;
+            napi_get_value_string_utf8(env, args[1], password.data(), password.size(), &written);
+            password.resize(written);
+        }
+    }
+    return MakeAsyncIntPromise(env, [name, password]() -> std::int32_t {
+        return im_airplay_start(name.c_str(), password.c_str());
+    }, "im_airplay_start_async");
+}
+
+napi_value JsAirPlayStopAsync(napi_env env, napi_callback_info /*info*/) {
+    return MakeAsyncIntPromise(env, []() -> std::int32_t {
+        im_airplay_stop();
+        return 0;
+    }, "im_airplay_stop_async");
 }
 
 // 返回 { running, raopPort, airplayPort, mdnsPending, mdnsRegistered,
@@ -1637,6 +1866,10 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setWindowRotation", nullptr, JsSetWindowRotation, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"airplayStart",     nullptr, JsAirPlayStart,     nullptr, nullptr, nullptr, napi_default, nullptr},
         {"airplayStop",      nullptr, JsAirPlayStop,      nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"startCaptureWithOptionsAsync", nullptr, JsStartCaptureWithOptionsAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"stopCaptureAsync", nullptr, JsStopCaptureAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"airplayStartAsync", nullptr, JsAirPlayStartAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"airplayStopAsync", nullptr, JsAirPlayStopAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"airplayGetStatus", nullptr, JsAirPlayGetStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"airplayTakeService", nullptr, JsAirPlayTakeService, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"airplayTakeRemoval", nullptr, JsAirPlayTakeRemoval, nullptr, nullptr, nullptr, napi_default, nullptr},

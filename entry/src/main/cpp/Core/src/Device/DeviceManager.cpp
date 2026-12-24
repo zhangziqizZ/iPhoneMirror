@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <format>
 #include <map>
 #include <span>
@@ -73,6 +74,27 @@ void enrich_from_lockdown(transport::Socket& socket, DeviceRecord& record) {
     if (!values || values->type != plist::Type::Dictionary) return;
 
     record.lockdown_accessible = true;
+    record.device_color = detail::device_color_token(values->find("DeviceColor"));
+    record.enclosure_color = detail::device_color_token(values->find("DeviceEnclosureColor"));
+    record.housing_color = detail::device_color_token(values->find("DeviceHousingColor"));
+    // Some iOS versions omit these from the unkeyed dictionary. Query each
+    // missing housing field while this metadata tunnel is already open.
+    for (auto [key, destination] : std::array<std::pair<const char*, std::wstring*>, 2>{{
+        {"DeviceEnclosureColor", &record.enclosure_color},
+        {"DeviceHousingColor", &record.housing_color}}}) {
+        if (!destination->empty()) continue;
+        try {
+            const auto color = lockdown_exchange(socket, plist::Value::Dict({
+                {"Label", plist::Value::String("iPhoneMirror")},
+                {"Request", plist::Value::String("GetValue")},
+                {"Key", plist::Value::String(key)},
+            }));
+            if (!color.find("Error")) *destination = detail::device_color_token(color.find("Value"));
+        } catch (...) {
+            // Optional appearance metadata must not revoke successful discovery.
+            break;
+        }
+    }
     if (const auto* value = values->find("DeviceName")) record.name = widen(value->string_or());
     if (const auto* value = values->find("ProductType")) record.product_type = widen(value->string_or());
     if (const auto* value = values->find("ProductVersion")) record.os_version = widen(value->string_or());
@@ -155,7 +177,8 @@ void list_devices_from_port(std::uint16_t port,
         if (!mux_device.connection_type.empty() &&
             _stricmp(mux_device.connection_type.c_str(), "USB") != 0)
             continue;
-        devices.insert_or_assign(mux_device.serial,
+        auto key = detail::canonical_device_udid(mux_device.serial);
+        devices.insert_or_assign(key.empty() ? mux_device.serial : key,
             MuxDeviceRecord{port, mux_device});
     }
 }
@@ -166,7 +189,8 @@ DeviceRecord make_presence_record(const MuxDeviceRecord& source) {
     record.mux_port = source.port;
     record.usb_connected = true;
     record.state = ConnectionState::Connected;
-    record.udid = widen(source.device.serial);
+    const auto udid = detail::canonical_device_udid(source.device.serial);
+    record.udid = widen(udid.empty() ? source.device.serial : udid);
     record.connection_type = widen(source.device.connection_type.empty()
         ? "USB" : source.device.connection_type);
     record.name = L"iPhone";
@@ -178,9 +202,7 @@ void apply_cached_metadata(DeviceRecord& target, const DeviceRecord& cached) {
     target.pair_record_present = cached.pair_record_present;
     target.lockdown_accessible = cached.lockdown_accessible;
     target.state = cached.state;
-    target.name = cached.name;
-    target.product_type = cached.product_type;
-    target.os_version = cached.os_version;
+    detail::preserve_cached_device_display_metadata(target, cached);
     target.status = cached.status;
 }
 
@@ -241,6 +263,53 @@ void enrich_device_metadata(const MuxDeviceRecord& source,
 
 } // namespace
 
+std::string detail::canonical_device_udid(std::string_view serial) {
+    if (serial.size() == 25 && serial[8] == '-') {
+        auto compact = std::string(serial.substr(0, 8));
+        compact.append(serial.substr(9));
+        return canonical_device_udid(compact);
+    }
+    if (serial.size() != 24 && serial.size() != 40) return {};
+    std::string result;
+    for (const auto c : serial) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return {};
+        result.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (result.size() == 24) result.insert(8, 1, '-');
+    return result;
+}
+
+void detail::append_windows_usb_devices(std::vector<DeviceRecord>& records,
+    const std::vector<PhysicalAppleDevice>& physical,
+    const std::unordered_map<std::string, DeviceRecord>& metadata_cache) {
+    for (const auto& device : physical) {
+        if (!is_apple_mobile_capture_parent_instance_id(device.instance_id)) continue;
+        const auto separator = device.instance_id.rfind(L'\\');
+        const auto serial = device.instance_id.substr(separator + 1);
+        if (!std::all_of(serial.begin(), serial.end(), [](wchar_t c) { return c <= 127; })) continue;
+        std::string ascii;
+        ascii.reserve(serial.size());
+        for (const auto c : serial) ascii.push_back(static_cast<char>(c));
+        const auto key = canonical_device_udid(ascii);
+        if (key.empty()) continue;
+        const auto udid = widen(key);
+        if (std::any_of(records.begin(), records.end(), [&](const auto& present) {
+                return present.udid == udid;
+            }))
+            continue;
+        DeviceRecord record;
+        record.udid = udid;
+        record.name = device.description.empty() ? L"iPhone/iPad" : device.description;
+        record.state = ConnectionState::UsbPresentNoMux;
+        record.usb_connected = true;
+        record.connection_type = L"USB";
+        record.status = L"Detected by Windows; Apple communication unavailable";
+        if (const auto cached = metadata_cache.find(key); cached != metadata_cache.end())
+            preserve_cached_device_display_metadata(record, cached->second);
+        records.push_back(std::move(record));
+    }
+}
+
 EnvironmentRecord DeviceManager::environment() const {
     EnvironmentRecord result;
     const auto service = apple_mobile_device_service_state();
@@ -296,7 +365,8 @@ EnvironmentRecord DeviceManager::environment() const {
     return result;
 }
 
-std::vector<DeviceRecord> DeviceManager::refresh(bool refresh_metadata) {
+std::vector<DeviceRecord> DeviceManager::refresh(bool refresh_metadata,
+    const std::vector<std::string>& excluded_identities) {
     std::map<std::string, MuxDeviceRecord, std::less<>> devices;
     if (transport::Socket::probe_loopback(27015)) {
         try { list_devices_from_port(27015, devices); } catch (...) {}
@@ -305,27 +375,76 @@ std::vector<DeviceRecord> DeviceManager::refresh(bool refresh_metadata) {
         try { list_devices_from_port(37015, devices); } catch (...) {}
     }
 
-    std::vector<DeviceRecord> result;
-    result.reserve(devices.size());
-    std::scoped_lock metadata_lock(metadata_mutex_);
-    for (const auto& [serial, source] : devices) {
-        auto record = make_presence_record(source);
-        const auto cached = metadata_cache_.find(serial);
-        const bool metadata_needed = refresh_metadata ||
-            cached == metadata_cache_.end();
-        if (!metadata_needed) {
-            apply_cached_metadata(record, cached->second);
-        } else {
-            enrich_device_metadata(source, record);
-            // A transient explicit refresh must not erase known model/name data.
-            if (!record.lockdown_accessible &&
-                cached != metadata_cache_.end()) {
-                apply_cached_metadata(record, cached->second);
-            } else {
-                metadata_cache_.insert_or_assign(serial, record);
-            }
+    // Snapshot the cache decisions under the lock, then run the network-bound
+    // enrichment outside so concurrent refresh/environment callers are not
+    // blocked for the duration of USB/lockdownd roundtrips.
+    struct WorkItem {
+        std::string serial;
+        const MuxDeviceRecord* source;
+        DeviceRecord record;
+        bool metadata_needed;
+        bool had_cache;
+        DeviceRecord cached_snapshot;
+    };
+    std::vector<WorkItem> work;
+    work.reserve(devices.size());
+    {
+        std::scoped_lock metadata_lock(metadata_mutex_);
+        for (const auto& [serial, source] : devices) {
+            WorkItem item{};
+            item.serial = serial;
+            item.source = &source;
+            item.record = make_presence_record(source);
+            const auto cached = metadata_cache_.find(serial);
+            item.had_cache = cached != metadata_cache_.end();
+            auto identity = serial;
+            std::transform(identity.begin(), identity.end(), identity.begin(),
+                [](unsigned char c) { return c >= 'A' && c <= 'Z'
+                    ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); });
+            const auto excluded = std::find(excluded_identities.begin(),
+                excluded_identities.end(), identity) != excluded_identities.end();
+            item.metadata_needed = detail::needs_device_metadata_refresh(
+                refresh_metadata, item.record,
+                item.had_cache ? &cached->second : nullptr, excluded);
+            if (item.had_cache) item.cached_snapshot = cached->second;
+            if (!item.metadata_needed && item.had_cache)
+                apply_cached_metadata(item.record, item.cached_snapshot);
+            work.push_back(std::move(item));
         }
-        result.push_back(std::move(record));
+    }
+
+    // Network roundtrips happen here, with no lock held.
+    for (auto& item : work)
+        if (item.metadata_needed)
+            enrich_device_metadata(*item.source, item.record);
+
+    const auto physical = discover_physical_apple_usb_devices();
+    std::vector<DeviceRecord> result;
+    result.reserve(work.size());
+    {
+        std::scoped_lock metadata_lock(metadata_mutex_);
+        for (auto& item : work) {
+            if (item.metadata_needed) {
+                // A transient explicit refresh must not erase known
+                // model/name data.
+                if (!item.record.lockdown_accessible && item.had_cache) {
+                    detail::preserve_cached_device_display_metadata(
+                        item.record, item.cached_snapshot);
+                }
+                // A failed fresh read revokes cached readiness. Keep the
+                // display fields, and retry unreadable devices on later polls.
+                if (item.had_cache) {
+                    if (item.record.device_color.empty()) item.record.device_color = item.cached_snapshot.device_color;
+                    if (item.record.enclosure_color.empty() && item.record.housing_color.empty()) {
+                        item.record.enclosure_color = item.cached_snapshot.enclosure_color;
+                        item.record.housing_color = item.cached_snapshot.housing_color;
+                    }
+                }
+                metadata_cache_.insert_or_assign(item.serial, item.record);
+            }
+            result.push_back(std::move(item.record));
+        }
+        detail::append_windows_usb_devices(result, physical, metadata_cache_);
     }
     return result;
 }

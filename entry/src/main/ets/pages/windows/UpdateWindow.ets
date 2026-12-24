@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // UpdateWindow.ets —— 子窗口：发现新版本（Release 详情）
 //
 // 逐项对照上游 src/App/Windows/UpdateWindow.xaml（135 行）
@@ -118,7 +120,7 @@ import {
   PREVIEW_CHROME, PREVIEW_TEXT, SETTINGS_SECTION_CORNER, SETTINGS_SECTION_PADDING,
 } from '../../common/Theme';
 import { FluentSymbol } from '../../common/FluentIcon';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_update';
 const DOMAIN: number = 0x0100;
@@ -148,14 +150,14 @@ const FALLBACK_RELEASE_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirro
 const GITHUB_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror';
 
 /** Strings（逐键标注）。 */
-const S_TITLE = (): string => t('发现新版本');                 // UpdateWindowTitle
-const S_SUBTITLE = (): string => t('查看更新内容并一键完成升级');// UpdateWindowSubtitle
-const S_OPEN_RELEASE = (): string => t('查看完整 Release');// OpenReleasePage
-const S_CURRENT_LABEL = (): string => t('当前版本');// CurrentVersionLabel
-const S_LATEST_LABEL = (): string => t('最新版本');// LatestVersionLabel
-const S_PUBLISHED_LABEL = (): string => t('发布时间');// PublishedAtLabel
-const S_REMIND_LATER = (): string => t('稍后提醒');// RemindLater
-const S_UPDATE_NOW = (): string => t('立即更新');// UpdateNow
+const S_TITLE = (): string => t_key('UpdateWindowTitle');                 // UpdateWindowTitle
+const S_SUBTITLE = (): string => t_key('UpdateWindowSubtitle');// UpdateWindowSubtitle
+const S_OPEN_RELEASE = (): string => t_key('OpenReleasePage');// OpenReleasePage
+const S_CURRENT_LABEL = (): string => t_key('CurrentVersionLabel');// CurrentVersionLabel
+const S_LATEST_LABEL = (): string => t_key('LatestVersionLabel');// LatestVersionLabel
+const S_PUBLISHED_LABEL = (): string => t_key('PublishedAtLabel');// PublishedAtLabel
+const S_REMIND_LATER = (): string => t_key('RemindLater');// RemindLater
+const S_UPDATE_NOW = (): string => t_key('UpdateNow');// UpdateNow
 
 /** 平台替换 3：点击「立即更新」后的确切原因。 */
 const S_UPDATE_REASON: string =

@@ -19,6 +19,10 @@
 - 这条的反馈**是欢迎的**（正是我们需要的现场数据），但请理解：它**不以"能不能用"
   作为修复承诺**，也不适合当成本版本的主要功能来用。
 - 本版本请把 **「USB 有线投屏 / AirPlay 无线接收 / 音频」** 当作主要功能。
+- USB 有线所需的 `ACCESS_DDK_USB` 签名 ACL 已在调试 profile 的 `acls.allowed-acls`
+  中放行，带该声明的 HAP 可直接安装。若装包仍报 `9568289`，先核对
+  [`build-profile.json5`](build-profile.json5) 的 `signingConfigs` 是否指向含该 ACL
+  的 `.p7b`；排障步骤见 [`docs/有线连接实施方案.md`](docs/有线连接实施方案.md) §1。
 - 提相关 issue 时**务必**按下面 § 二 的步骤 A，附上「复制诊断」的完整输出 ——
   没有它我们只能来回追问。
 

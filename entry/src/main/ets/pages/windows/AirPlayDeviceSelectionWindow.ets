@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // AirPlayDeviceSelectionWindow.ets —— 子窗口 3/20：选择 AirPlay 设备
 //
 // 逐项对照上游 src/App/Windows/AirPlayDeviceSelectionWindow.xaml（11 行）
@@ -57,7 +59,7 @@ import {
 } from '../../common/Theme';
 import { DeviceViewModel } from '../../common/DeviceViewModel';
 import { WindowServices, DeviceSelectionRequest } from '../../common/WindowServices';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_airplay_select';
 const DOMAIN: number = 0x0100;
@@ -77,7 +79,7 @@ export function open_airplay_device_selection(ctx: common.Context,
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: '选择 AirPlay 设备',      // Strings: DeviceBindingAirPlaySelectTitle
+    title: t_key('DeviceBindingAirPlaySelectTitle'),      // Strings: DeviceBindingAirPlaySelectTitle
     width: 460,
     height: 410,
     resizable: false,                // ResizeMode="NoResize"
@@ -160,12 +162,12 @@ struct AirPlayDeviceSelectionWindow {
   @Builder
   notice() {
     Column() {
-      Text('添加 AirPlay 设备档案')            // Strings: DeviceBindingAirPlayAddTitle
+      Text(t_key('DeviceBindingAirPlaySelectTitle'))            // Strings: DeviceBindingAirPlayAddTitle
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(TEXT)
         .width('100%');
-      Text('选择当前正在镜像的 AirPlay 设备以创建档案。')  // DeviceBindingAirPlaySelectDescription
+      Text(t_key('DeviceBindingAirPlaySelectDescription'))  // DeviceBindingAirPlaySelectDescription
         .fontSize(11)
         .fontColor(MUTED_TEXT)
         .width('100%')
@@ -237,13 +239,13 @@ struct AirPlayDeviceSelectionWindow {
   @Builder
   actions() {
     SecondaryButton({
-      label: '取消',                     // Strings: DeviceBindingCancel
+      label: t_key('DeviceBindingCancel'),                     // Strings: DeviceBindingCancel
       minButtonWidth: 88,
       on_action: (): void => { this.on_cancel(); },
     });
     Row() {
       PrimaryButton({
-        label: '创建档案',                // Strings: DeviceBindingCreateProfile
+        label: t_key('DeviceBindingCreateProfile'),                // Strings: DeviceBindingCreateProfile
         minButtonWidth: 108,
         actionEnabled: this.can_confirm(),
         on_action: (): void => { this.on_confirm(); },
@@ -256,7 +258,7 @@ struct AirPlayDeviceSelectionWindow {
     Column() {
       SubWindowShell({
       windowName: WINDOW_NAME,
-      title: '选择 AirPlay 设备',
+      title: t_key('DeviceBindingAirPlaySelectTitle'),
       subtitle: '',                   // 原版这个窗口的表头没有 SubWindowSubtitle
       gap: SUBWINDOW_ROW_GAP,         // 行 1 = 16
       hasNotice: true,                // 行 2 = 标题+说明

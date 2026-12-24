@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // FileManagerWindow.ets —— 子窗口：文件（iPhone / AFC）
 //
 // 2026-11-02 接入真 AFC：native 侧（OhosIosAfc）完成 lockdown

@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { AbilityConstant, UIAbility, Want, Configuration, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { window } from '@kit.ArkUI';
+import { window, display } from '@kit.ArkUI';
 import { setSystemDark, SYSTEM_DARK_KEY } from '../common/theme_manager';
 import { WINDOW_SHADOW_RESULT_KEY, APP_WINDOW_VISIBLE_KEY,
   MINIMIZE_TO_TRAY_KEY } from '../common/WindowServices';
@@ -25,13 +27,13 @@ const TAG: string = 'iPhoneMirror';
 
 /**
  * 主窗口最小尺寸 —— 原版 src/App/MainWindow.xaml 根元素：
- *   Width="1540" Height="900" MinWidth="1280" MinHeight="700" ResizeMode="CanResize"
+ *   Width="1540" Height="900" MinWidth="480" MinHeight="700" ResizeMode="CanResize"
  * WPF 的这几个数都是 DIP（设备无关单位），鸿蒙里对等的单位是 **vp**。
  *
  * 为什么要设：主界面是「左侧图标条（收起 48 / 展开 208vp）+ 中间预览 + 右侧控制
  * 面板」三栏布局，不设下限时用户能把窗口拖得很小，三栏互相挤扁、控件重叠变形。
  */
-const MAIN_WINDOW_MIN_WIDTH_VP: number = 1280;
+const MAIN_WINDOW_MIN_WIDTH_VP: number = 480;
 const MAIN_WINDOW_MIN_HEIGHT_VP: number = 700;
 
 export default class EntryAbility extends UIAbility {
@@ -172,6 +174,25 @@ export default class EntryAbility extends UIAbility {
     return false;
   }
 
+  /**
+   * 关闭系统标题栏与右上角华为系统三键。
+   * 2in1 / 自由多窗下仅 setWindowDecorVisible(false) 会留下系统三键浮在内容右上角，
+   * 必须与自绘三键一样走 setWindowTitleButtonVisible(false, false, false)。
+   * 多次下发幂等，用于 loadContent 后、600ms 兜底以及前后台切换时防系统重设。
+   */
+  private apply_main_window_chrome(mainWindow: window.Window): void {
+    try {
+      mainWindow.setWindowDecorVisible(false);
+    } catch (error) {
+      hilog.warn(0x0000, TAG, 'setWindowDecorVisible failed: %{public}s', (error as BusinessError).message);
+    }
+    try {
+      mainWindow.setWindowTitleButtonVisible(false, false, false);
+    } catch (error) {
+      hilog.warn(0x0000, TAG, 'setWindowTitleButtonVisible failed: %{public}s', (error as BusinessError).message);
+    }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(0x0000, TAG, '%{public}s', 'EntryAbility.onWindowStageCreate');
     windowStage.loadContent('pages/Index', (err) => {
@@ -193,15 +214,19 @@ export default class EntryAbility extends UIAbility {
       //      否则会出现「应用已是深色、系统三键仍是浅色」而看不见。
       try {
         const mainWindow: window.Window = windowStage.getMainWindowSync();
-        mainWindow.setWindowDecorVisible(false);
-        // 自定义标题栏：保留系统三键但把它们所在区域抬高一点，避免与自绘标题内容贴太近。
-        // 单位 vp（与窗口装饰高度 API 一致）。
-        try {
-          mainWindow.setWindowDecorHeight(56);
-        } catch (decorHeightError) {
-          const dhFailure = decorHeightError as BusinessError;
-          hilog.warn(0x0000, TAG, 'setWindowDecorHeight failed: %{public}s', dhFailure.message);
-        }
+        // 缓存主窗口实例，自绘三键始终操作主窗口而不是 getLastWindow 可能误取的子窗口。
+        AppStorage.setOrCreate('im.mainWindowObject', mainWindow);
+        // 隐藏系统标题栏 + 华为系统顶栏三键，只保留应用按原版风格自绘的三键。
+        this.apply_main_window_chrome(mainWindow);
+        // 时序兜底：WMS 在首帧布局后偶发重设装饰可见性，600ms 后再下发一次（幂等）。
+        setTimeout((): void => {
+          try {
+            this.apply_main_window_chrome(mainWindow);
+          } catch (retryError) {
+            hilog.warn(0x0000, TAG, 'retry apply_main_window_chrome failed: %{public}s',
+              (retryError as BusinessError).message);
+          }
+        }, 600);
 
         // ── 托盘接入：先试官方「状态栏图标」，失败再降级回常驻通知 ──
         //
@@ -266,6 +291,14 @@ export default class EntryAbility extends UIAbility {
         //   枚举：SHOWN=1 / ACTIVE=2 / INACTIVE=3 / HIDDEN=4 / RESUMED=5 / PAUSED=6。
         try {
           windowStage.on('windowStageEvent', (event: window.WindowStageEventType): void => {
+            if (event === window.WindowStageEventType.SHOWN || event === window.WindowStageEventType.RESUMED) {
+              try {
+                this.apply_main_window_chrome(windowStage.getMainWindowSync());
+              } catch (chromeEventError) {
+                hilog.warn(0x0000, TAG, 'chrome restore on stage event failed: %{public}s',
+                  (chromeEventError as BusinessError).message);
+              }
+            }
             // ★ INACTIVE(3) 是"**失去焦点但仍然可见**"（用户点了别的窗口），
             //   不能当成不可见：一旦判成不可见，Index 的 500ms 心跳就停了，
             //   连带停掉的是采集状态刷新、设备枚举、接管态重算，以及
@@ -293,14 +326,28 @@ export default class EntryAbility extends UIAbility {
         //   ③ 不再向 Index 广播窗口尺寸脉冲（原先只为"动画期临时关磨砂"服务）。
         //   主窗背景改由 Index 根容器的不透明 BACKGROUND 兜底。
 
-        // 主窗口最小尺寸（原版 MinWidth="1280" MinHeight="700" DIP）。
+        // 主窗口最小尺寸（原版 MinWidth="480" MinHeight="700" DIP）。
         // 窗口 API 收的是 **px**，所以按屏幕密度把 vp 折算过去——与 SubWindowHost.open
         // 共用同一个 vp_to_px_ratio()，避免两处口径漂移；isForcible=true 才能把下限
         // 压到系统默认限制以下。失败只记日志：它只是"防呆"，不该影响启动。
         const ratio: number = vp_to_px_ratio();
+        let minWidthPx: number = Math.round(MAIN_WINDOW_MIN_WIDTH_VP * ratio);
+        let minHeightPx: number = Math.round(MAIN_WINDOW_MIN_HEIGHT_VP * ratio);
+        try {
+          const dsp: display.Display = display.getDefaultDisplaySync();
+          // 最小尺寸绝不能超过屏幕工作区，否则系统 maximize 会被下限钳住导致「放大没变化」。
+          if (dsp.width > 0) {
+            minWidthPx = Math.min(minWidthPx, Math.round(dsp.width * 0.85));
+          }
+          if (dsp.height > 0) {
+            minHeightPx = Math.min(minHeightPx, Math.round(dsp.height * 0.85));
+          }
+        } catch (dspError) {
+          hilog.warn(0x0000, TAG, 'getDefaultDisplaySync failed: %{public}s', (dspError as BusinessError).message);
+        }
         const limits: window.WindowLimits = {
-          minWidth: Math.round(MAIN_WINDOW_MIN_WIDTH_VP * ratio),
-          minHeight: Math.round(MAIN_WINDOW_MIN_HEIGHT_VP * ratio),
+          minWidth: minWidthPx,
+          minHeight: minHeightPx,
         };
         mainWindow.setWindowLimits(limits, true).then((): void => {
           hilog.info(0x0000, TAG, '主窗口最小尺寸已生效：%{public}s',

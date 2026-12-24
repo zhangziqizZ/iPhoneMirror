@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // UsbProjectionModeInfoWindow.ets —— 子窗口 6/20：有线投屏模式说明
 //
 // 逐项对照上游 src/App/Windows/UsbProjectionModeInfoWindow.xaml（78 行）
@@ -57,7 +59,7 @@ import {
   TEXT, MUTED_TEXT, WARNING, WARNING_SURFACE, BORDER_SOFT, SETTINGS_SECTION_PADDING,
 } from '../../common/Theme';
 import { UsbProjectionMode, UsbProjectionModeOption, usb_projection_mode_option } from '../../common/UsbProjectionMode';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_usb_mode_info';
 const DOMAIN: number = 0x0100;
@@ -194,12 +196,12 @@ struct UsbProjectionModeInfoWindow {
   @Builder
   card_body() {
     Column() {
-      this.section_heading('优点');                 // Strings: UsbModeAdvantageTitle
+      this.section_heading(t_key('UsbModeAdvantageTitle'));                 // Strings: UsbModeAdvantageTitle
       this.section_body(this.advantageText);
 
       this.divider();
 
-      this.section_heading('缺点');                 // Strings: UsbModeDisadvantageTitle
+      this.section_heading(t_key('UsbModeDisadvantageTitle'));                 // Strings: UsbModeDisadvantageTitle
       this.section_body(this.disadvantageText);
 
       Column() {

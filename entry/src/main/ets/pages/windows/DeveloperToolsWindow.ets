@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // DeveloperToolsWindow.ets —— 子窗口：开发者工具（页面/弹窗预览 + 运行期参数 + 检查器）
 //
 // 逐项对照上游 src/App/Windows/DeveloperToolsWindow.xaml（236 行）
@@ -160,8 +162,7 @@ import {
   show_developer_usb_preview,
 } from './CaptureStatusNoticeWindow';
 import { save_language_preference, save_theme_preference } from '../../common/AppPreferences';
-import { t, set_language, LANG_INDEX_KEY, active_lang, language_switch_cost_ms,
-  LANGUAGE_LABELS as I18N_LANG } from '../../common/i18n';
+import { t, set_language, LANG_INDEX_KEY, active_lang, language_switch_cost_ms, LANGUAGE_LABELS as I18N_LANG, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_developer_tools';
 const DOMAIN: number = 0x0100;
@@ -182,38 +183,38 @@ export const LOG_FILE_NAME: string = 'developer-tools.log';
 
 // ───────────────────── Strings（逐键标注） ─────────────────────
 
-const S_TITLE = (): string => t('开发者工具');                        // DeveloperToolsTitle
+const S_TITLE = (): string => t_key('DeveloperToolsTitle');                        // DeveloperToolsTitle
 const S_SUBTITLE = (): string => t('统一预览所有页面、弹窗和运行期参数');// DeveloperToolsSubtitle
-const S_PREVIEW_BADGE = (): string => t('只读预览');// DeveloperToolsPreviewBadge
-const S_WORKSPACE_SECTION = (): string => t('工作区页面');// DeveloperToolsWorkspaceSection
-const S_WORKSPACE_HINT = (): string => t('快速切换主窗口中的所有工作区状态');// DeveloperToolsWorkspaceHint
-const S_WINDOWS_SECTION = (): string => t('子窗口与弹窗');// DeveloperToolsWindowsSection
-const S_WINDOWS_HINT = (): string => t('打开现有窗口的安全预览；网络、设备和破坏性操作已隔离');// DeveloperToolsWindowsHint
-const S_PARAM_SECTION = (): string => t('运行期参数');// DeveloperToolsParametersSection
-const S_PARAM_HINT = (): string => t('参数仅影响当前进程，便于检查主题、缩放和窗口协调');// DeveloperToolsParametersHint
-const S_INSPECTOR_SECTION = (): string => t('窗口检查器');// DeveloperToolsInspectorSection
-const S_DIAGNOSTICS_SECTION = (): string => t('诊断日志');// 本工程新增（平台替换 7）
+const S_PREVIEW_BADGE = (): string => t_key('DeveloperToolsPreviewBadge');// DeveloperToolsPreviewBadge
+const S_WORKSPACE_SECTION = (): string => t_key('DeveloperToolsWorkspaceSection');// DeveloperToolsWorkspaceSection
+const S_WORKSPACE_HINT = (): string => t_key('DeveloperToolsWorkspaceHint');// DeveloperToolsWorkspaceHint
+const S_WINDOWS_SECTION = (): string => t_key('DeveloperToolsWindowsSection');// DeveloperToolsWindowsSection
+const S_WINDOWS_HINT = (): string => t_key('DeveloperToolsWindowsHint');// DeveloperToolsWindowsHint
+const S_PARAM_SECTION = (): string => t_key('DeveloperToolsParametersSection');// DeveloperToolsParametersSection
+const S_PARAM_HINT = (): string => t_key('DeveloperToolsParametersHint');// DeveloperToolsParametersHint
+const S_INSPECTOR_SECTION = (): string => t_key('DeveloperToolsInspectorSection');// DeveloperToolsInspectorSection
+const S_DIAGNOSTICS_SECTION = (): string => t_key('StartupErrorLogLabel');// 本工程新增（平台替换 7）
 const S_PARAM_THEME = (): string => t('应用主题');// DeveloperParamTheme
 const S_PARAM_LANGUAGE = (): string => t('界面语言');// DeveloperParamLanguage
-const S_PARAM_OPACITY = (): string => t('主窗口透明度');// DeveloperParamOpacity
-const S_PARAM_TOPMOST = (): string => t('主窗口置顶');// DeveloperParamTopmost
-const S_PARAM_PRESET = (): string => t('窗口预设');// DeveloperParamWindowPreset
-const S_PRESET_COMPACT = (): string => t('紧凑 1280×700');// DeveloperPresetCompact
-const S_PRESET_DEFAULT = (): string => t('默认 1540×900');// DeveloperPresetDefault
+const S_PARAM_OPACITY = (): string => t_key('DeveloperParamOpacity');// DeveloperParamOpacity
+const S_PARAM_TOPMOST = (): string => t_key('DeveloperParamTopmost');// DeveloperParamTopmost
+const S_PARAM_PRESET = (): string => t_key('DeveloperParamWindowPreset');// DeveloperParamWindowPreset
+const S_PRESET_COMPACT = (): string => t_key('DeveloperPresetCompact');// DeveloperPresetCompact
+const S_PRESET_DEFAULT = (): string => t_key('DeveloperPresetDefault');// DeveloperPresetDefault
 const S_PRESET_MAXIMIZE = (): string => t('最大化');// DeveloperPresetMaximize
-const S_RESET = (): string => t('重置参数');// DeveloperResetParameters
-const S_REFRESH = (): string => t('刷新检查');                         // DeveloperRefresh
-const S_ACTIVATE = (): string => t('激活');// DeveloperActivate
+const S_RESET = (): string => t_key('DeveloperResetParameters');// DeveloperResetParameters
+const S_REFRESH = (): string => t_key('DeveloperRefresh');                         // DeveloperRefresh
+const S_ACTIVATE = (): string => t_key('DeveloperActivate');// DeveloperActivate
 const S_CLOSE_WINDOW = (): string => t('关闭');// DeveloperClose
 const S_CLOSE = (): string => t('关闭');// Close
-const S_SURFACE_OPENED = (): string => t('预览窗口已打开');// DeveloperSurfaceOpened
-const S_SURFACE_OPEN_FAILED = (): string => t('打开预览失败');// DeveloperSurfaceOpenFailed
-const S_PARAMETERS_RESET = (): string => t('参数已恢复默认值');// DeveloperParametersReset
-const S_RUNTIME_VERSION = (): string => t('版本');// DeveloperRuntimeVersion
-const S_RUNTIME_CULTURE = (): string => t('区域');// DeveloperRuntimeCulture
-const S_RUNTIME_THEME = (): string => t('主题');// DeveloperRuntimeTheme
-const S_RUNTIME_DPI = (): string => t('文字缩放');// DeveloperRuntimeDpi
-const S_RUNTIME_WINDOWS = (): string => t('窗口数');// DeveloperRuntimeWindows
+const S_SURFACE_OPENED = (): string => t_key('DeveloperSurfaceOpened');// DeveloperSurfaceOpened
+const S_SURFACE_OPEN_FAILED = (): string => t_key('DeveloperSurfaceOpenFailed');// DeveloperSurfaceOpenFailed
+const S_PARAMETERS_RESET = (): string => t_key('DeveloperParametersReset');// DeveloperParametersReset
+const S_RUNTIME_VERSION = (): string => t_key('DeveloperRuntimeVersion');// DeveloperRuntimeVersion
+const S_RUNTIME_CULTURE = (): string => t_key('DeveloperRuntimeCulture');// DeveloperRuntimeCulture
+const S_RUNTIME_THEME = (): string => t_key('DeveloperRuntimeTheme');// DeveloperRuntimeTheme
+const S_RUNTIME_DPI = (): string => t_key('DeveloperRuntimeDpi');// DeveloperRuntimeDpi
+const S_RUNTIME_WINDOWS = (): string => t_key('DeveloperRuntimeWindows');// DeveloperRuntimeWindows
 
 /** DeveloperThemeSystem / Light / Dark —— ComboBox 顺序为 System/Light/Dark。 */
 const THEME_LABELS: string[] = ['跟随系统', '浅色', '深色'];
@@ -1127,7 +1128,7 @@ struct DeveloperToolsWindow {
         .width('100%')
         .margin({ top: 10 });
       } else {
-        Text('当前没有其它已打开的 iPhoneMirror 子窗口。')
+        Text('当前没有其它已打开的 Mirract 子窗口。')
           .fontSize(11)
           .fontColor(MUTED_TEXT)
           .width('100%')

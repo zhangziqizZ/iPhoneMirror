@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // BluetoothConnectionWindow.ets —— 子窗口 13/20：等待 Bluetooth HID 连接（设备档案绑定流程）
 //
 // 逐项对照上游
@@ -95,7 +97,7 @@ import {
   BluetoothClientInfo, open_bluetooth_client_binding, clients_from_hid,
 } from './BluetoothClientBindingWindow';
 import { BluetoothHidPeripheral } from '../../common/BluetoothHidPeripheral';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_bluetooth_connection';
 const DOMAIN: number = 0x0100;
@@ -118,17 +120,17 @@ export class BluetoothConnectionChannel {
 }
 
 /** Strings: DeviceBindingBluetoothWaitingTitle */
-const S_TITLE = (): string => t('等待 Bluetooth HID 连接');
+const S_TITLE = (): string => t_key('DeviceBindingBluetoothWaitingTitle');
 /** Strings: DeviceBindingBluetoothBroadcasting（平台替换 ①：「电脑」→「本设备」） */
 const S_BROADCASTING = (): string => t('本设备正在广播 Bluetooth HID 设备');
 /** Strings: DeviceBindingBluetoothWaitingDescription（平台替换 ①：「此电脑」→「此设备」） */
-const S_DESCRIPTION = (): string => t('请在 iPhone/iPad 打开“设置”→“蓝牙”，在设备列表中选择此设备并完成配对。配对成功后返回这里，' + '点击“下一步”选择刚刚连接的 HID 设备。此流程只保存设备绑定，不会启动蓝牙反控。');
+const S_DESCRIPTION = (): string => t_key('DeviceBindingBluetoothOpenSettings') + ' ' + t_key('DeviceBindingBluetoothPairComputer');
 /** Strings: DeviceBindingBluetoothWaitingStatus */
 const S_STATUS = (): string => t('等待设备订阅 HID 服务');
 /** Strings: DeviceBindingCancel */
-const S_CANCEL = (): string => t('取消');
+const S_CANCEL = (): string => t_key('DeviceBindingCancel');
 /** Strings: DeviceBindingNext */
-const S_NEXT = (): string => t('下一步');
+const S_NEXT = (): string => t_key('DeviceBindingNext');
 /**
  * 未在广播时的引导。
  *

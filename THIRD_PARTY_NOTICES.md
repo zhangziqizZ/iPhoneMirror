@@ -5,6 +5,28 @@ tree or release package. Each component remains under its upstream license.
 The root GNU General Public License v3.0 only applies to original iPhoneMirror
 material and does not replace, narrow or relicense any component listed below.
 
+## Licenses shipped inside the release package (GPL-3.0 §4)
+
+GPL-3.0 §4 requires that a copy of the License accompany any distribution in
+object code form. The HarmonyOS port is distributed as a HAP, so the license
+texts below are shipped **inside the package** under
+`entry/src/main/resources/rawfile/licenses/` and are readable in-app via
+「关于 → 许可全文」:
+
+| Package file | Authority (source tree) | Covers |
+|---|---|---|
+| `gpl-3.0.txt` | root `LICENSE` | This project (GPL-3.0-only) |
+| `third-party-notices.md` | root `THIRD_PARTY_NOTICES.md` | This file |
+| `openssl-apache-2.0.txt` | `entry/src/main/cpp/third_party/openssl/LICENSE` | OpenSSL 3 (Apache-2.0) |
+| `fdk-aac.txt` | `entry/src/main/cpp/third_party/airplayserver/lib/lib/fdk-aac/NOTICE` | Fraunhofer FDK AAC |
+| `airplayserver-mit.txt` | `entry/src/main/cpp/third_party/airplayserver/LICENSE-airplayserver` | AirPlayServer (MIT) |
+| `playfair-gpl-3.0.txt` | `entry/src/main/cpp/third_party/airplayserver/lib/lib/playfair/LICENSE.md` | PlayFair (GPL-3.0) |
+| `fluent-icons-mit.txt` | `tools/fluent-icons/LICENSE` | Microsoft Fluent System Icons (MIT) |
+
+The copies are kept in sync with the authoritative files by
+`tools/sync_license_files.py`; `python3 tools/sync_license_files.py --check`
+fails with a non-zero exit code if any of them has drifted.
+
 > ## ⚠ 鸿蒙移植读者：请先读这段，后文大部分条目**不适用于你**
 >
 > 本文件是**从上游 Windows 版整体搬来**的，正文里的条目大量描写 Windows 专属
@@ -13,16 +35,38 @@ material and does not replace, narrow or relicense any component listed below.
 > 也不参与构建，后文保留仅为向上游溯源。
 >
 > **鸿蒙移植实际连进 `libim_core.so` 的第三方组件只有三个**，均位于
-> `entry/src/main/cpp/third_party/airplayserver/`：
+> `entry/src/main/cpp/third_party/airplayserver/`（**静态**链接）：
 >
 > | 组件 | 许可 | 链接方式 | 源内位置 |
 > |---|---|---|---|
-> | AirPlayServer 接收端运行时 | MIT | 静态 | `vendored/LICENSE-airplayserver` |
-> | PlayFair | **GPL-3.0** | 静态 | `vendored/lib/lib/playfair/LICENSE.md` |
-> | Fraunhofer FDK AAC | FDK AAC License | 静态 | `vendored/lib/lib/fdk-aac/MODULE_LICENSE_FRAUNHOFER` |
+> | AirPlayServer 接收端运行时 | MIT | 静态 | `entry/src/main/cpp/third_party/airplayserver/LICENSE-airplayserver` |
+> | PlayFair | **GPL-3.0** | 静态 | `entry/src/main/cpp/third_party/airplayserver/lib/lib/playfair/LICENSE.md` |
+> | Fraunhofer FDK AAC | FDK AAC License | 静态 | `entry/src/main/cpp/third_party/airplayserver/lib/lib/fdk-aac/NOTICE` |
+>
+> ⚠ FDK 的许可全文在 `NOTICE`（4447 字节）里。**同目录的
+> `MODULE_LICENSE_FRAUNHOFER` 是个 0 字节空文件** —— 那是 Android AOSP
+> 树里用来放「模块许可摘要」的占位文件，上游 AirPlayServer 快照带过来时
+> 就是空的。FDK 许可 §2 原文要求 *"You must retain the complete text of
+> this software license in redistributions of the FDK AAC Codec or your
+> modifications thereto"*，空文件不构成完整文本，因此本声明**指向
+> `NOTICE`** 而不是 `MODULE_LICENSE_FRAUNHOFER`。
+>
+> 另需注意 `entry/src/main/cpp/third_party/airplayserver/compat/fdk-aac/`
+> 是本工程**新增**的 ARM 架构补齐文件（vendored 快照只有 mips/ppc/x86，
+> 缺 arm/，在 aarch64 上会缺符号）。按 FDK 许可 §2 末段，它们属于
+> *modifications thereto*，须在显著位置声明改动与日期；这些文件已在各自
+> 头部写明用途。
 >
 > 另有**动态链接**的 OpenSSL 3（AFC 的两条 TLS 会话所需），详见下方
 > [OpenSSL 3](#openssl-3) 一节 —— 它是 2026-11-07 起新增的第四个组件。
+>
+> 此外还有一份**纯数据资源**类的第三方材料：Microsoft Fluent System Icons
+> （MIT）的 32 个 SVG 图标路径被逐字搬进 `tools/fluent-icons/`，并由
+> `tools/gen_fluent_icons.py` 编译进 `entry/src/main/ets/common/FluentIcon.ets`
+> 随 HAP 分发。MIT 要求"substantial portions"随分发保留版权与许可声明，
+> 因此其许可全文 vendored 在 `tools/fluent-icons/LICENSE`，并随包分发为
+> `rawfile/licenses/fluent-icons-mit.txt`（详见下方
+> [Fluent System Icons](#fluent-system-icons) 一节）。
 >
 > 本项目本体以 **GPL-3.0-only** 发布；PlayFair 同为 GPL-3.0，因此静态合并后
 > 组合作品仍以 GPL-3.0 分发（与上文第一段的声明一致 —— 移植即衍生作品，遵循
@@ -35,6 +79,47 @@ material and does not replace, narrow or relicense any component listed below.
 > 该句保留仅为原文溯源，请勿据其判断鸿蒙版的许可义务。
 >
 > *本节新增于 2026-10-11；此前本文件未做任何平台适配。*
+
+## Fraunhofer FDK AAC (static, airplayserver runtime)
+
+The FDK AAC Codec Library is statically linked into `libim_core.so` through
+the AirPlayServer runtime subset. It is a **source-code distribution**: the
+complete upstream snapshot (417 files) is vendored under
+`entry/src/main/cpp/third_party/airplayserver/lib/lib/fdk-aac/` and is
+tracked in this repository, satisfying FDK AAC License §2's requirement to
+*"make available free of charge copies of the complete source code of the FDK
+AAC Codec and your modifications thereto to recipients of copies in binary
+form"* — the binary form is the HAP, and the corresponding source is this
+public repository.
+
+The license text is reproduced in full at
+`entry/src/main/cpp/third_party/airplayserver/lib/lib/fdk-aac/NOTICE`.
+
+Two conditions of that license apply to every distribution of this project and
+are **not** satisfied by the GPL-3.0 terms of the surrounding work:
+
+1. **No patent license is granted.** FDK AAC License §3 states verbatim:
+   *"NO EXPRESS OR IMPLIED LICENSES TO ANY PATENT CLAIMS, including without
+   limitation the patents of Fraunhofer, ARE GRANTED BY THIS SOFTWARE LICENSE."*
+   The AAC patent claims required to encode or decode bit streams must be
+   obtained separately, through Via Licensing (<https://www.vialicensing.com>)
+   or directly from the respective patent owners, for products that comply with
+   the ISO/IEC MPEG audio standards. The GPL's §11 patent grant covers only
+   "patent claims of contributors to the covered work" and therefore does
+   **not** extend to the AAC patent claims implicated by the FDK AAC Codec.
+2. **No copyright license fees may be charged for the FDK AAC Codec itself.**
+   FDK AAC License §2 states: *"You may not charge copyright license fees for
+   anyone to use, copy or distribute the FDK AAC Codec software or your
+   modifications thereto."* This constrains the FDK AAC Codec portion of the
+   distribution; the GPL-3.0 §2 permission to charge for the combined work
+   continues to apply to everything outside the FDK AAC Codec.
+3. **Fraunhofer's name may not be used to endorse or promote** products derived
+   from the library (FDK AAC License §2), and modified versions must carry
+   prominent notices stating that the software was changed and the date of the
+   change, with the term "Fraunhofer FDK AAC Codec Library for Android"
+   replaced accordingly. The files added under
+   `entry/src/main/cpp/third_party/airplayserver/compat/fdk-aac/` carry such
+   notices.
 
 ## OpenSSL 3
 
@@ -56,6 +141,21 @@ The HarmonyOS NDK does not bundle OpenSSL. The two shared libraries above are
 redistributed unmodified as part of the release package, and are resolved at
 runtime by the loader via `DT_NEEDED`
 (`libssloh.so.3` → `libcryptooh.so.3` → `libc.so`).
+
+Apache License 2.0 §4(a) requires that a copy of the License accompany the
+redistribution. The complete license text is therefore vendored at
+`entry/src/main/cpp/third_party/openssl/LICENSE` — the Apache-2.0 text
+verbatim (11358 bytes, including the optional `APPENDIX: How to apply the
+Apache License to your work` section; byte-identical to
+`https://www.apache.org/licenses/LICENSE-2.0.txt`). OpenSSL upstream's own
+`openssl-3.0.15/LICENSE.txt` is the same text with the appendix omitted, so
+the vendored copy is the more complete of the two.
+
+The license is also shipped inside the release package under
+`rawfile/licenses/openssl-apache-2.0.txt` (§4 of the Apache License also
+requires that the NOTICE file be reproduced if one is distributed — OpenSSL
+3.x does not ship a separate `NOTICE.txt`, its attribution is carried in
+`ACKNOWLEDGEMENTS.md` upstream, so no NOTICE copy is required here).
 
 The `compat/openssl/` shim in the source tree is **not** a third-party
 component: it is an original placeholder that lets the tree compile without
@@ -297,7 +397,16 @@ Fluent System Icons font) with the icons' own vector paths, drawn by ArkUI's
 - Project: https://github.com/microsoft/fluentui-system-icons
 - Copyright (c) Microsoft Corporation
 - License: MIT
-- Upstream license: https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE
+- Vendored license copy: `tools/fluent-icons/LICENSE` (upstream MIT text verbatim)
+- Shipped inside the release package as `rawfile/licenses/fluent-icons-mit.txt`
+
+The 32 vendored SVGs are copied verbatim (path data and viewBox unchanged), so
+the generated `FluentIcon.ets` contains substantial portions of the Fluent
+System Icons work. MIT therefore requires the copyright notice and permission
+notice to travel with it: the license text is vendored at
+`tools/fluent-icons/LICENSE`, shipped in the package under
+`rawfile/licenses/fluent-icons-mit.txt`, and the generated source file states
+the upstream project and its MIT license in its header.
 
 ## OpenHarmony system libraries (no third-party binary bundled)
 

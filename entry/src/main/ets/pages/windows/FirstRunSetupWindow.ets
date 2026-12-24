@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // FirstRunSetupWindow.ets —— 子窗口：首启向导（多步设置）
 //
 // 逐项对照上游 src/App/Windows/FirstRunSetupWindow.xaml（115 行）
@@ -9,9 +11,10 @@
 //
 //  ── 平台替换（必须逐条列明，与本项目其他窗口同律）──────────────────────────
 //   1. 【USB 驱动安装】上游 DriverInstaller 工程 + UAC 提权。鸿蒙版没有这个链路：
-//      USB 投屏依赖的 ACCESS_DDK_USB 必须进 AGC 签名 profile 的 ACL 才能装包，
-//      当前版本已临时移出、改为引导用户走 AirPlay（见 README / CHANGELOG 的诚实声明）。
-//      所以向导里 USB 那一项标为「需要额外签名权限，以 AirPlay 更稳定」，不假装能装驱动。
+//      USB 访问走系统 USB DDK + 设备级授权，不装也不替换 Windows 驱动。
+//      ACCESS_DDK_USB 的签名 ACL 已于 2026-11-08 核实就位（profile 的 allowed-acls
+//      已含该权限），带声明的 HAP 可直接安装；故向导不再把 USB 标成「需额外签名权限」。
+//      驱动扩展 bind / 真机配对的剩余问题见 docs/有线连接实施方案.md。
 //   2. 【组件下载】上游会从 GitHub Release 拉取并解压原生解码组件。鸿蒙版的解码核心
 //      （libim_core.so）是随包预编译进来的，没有「首次运行下载组件」这一步 ⇒ 向导里
 //      去掉下载进度，改为「权限与提示」一步说明系统能力与已知限制。
@@ -38,7 +41,7 @@ import {
 } from '../../common/Theme';
 import { FluentSymbol } from '../../common/FluentIcon';
 import { save_first_run_done } from '../../common/AppPreferences';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_firstrun';
 const DOMAIN: number = 0x0100;
@@ -62,7 +65,7 @@ const STEP_KEYS: string[] = [
   '完成',
 ];
 
-/** 连接方式：airplay = 无线（当前主力且最稳），usb = 有线（需签名 ACL）。 */
+/** 连接方式：airplay = 无线（当前主力且最稳），usb = 有线（ACL 已就位，链路真机复验中）。 */
 type ConnectMode = 'airplay' | 'usb';
 
 /** 顶部步骤指示条的一个圆点 + 文字。 */
@@ -158,7 +161,7 @@ export function open_first_run(ctx: common.Context): void {
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: t('首启向导'),
+    title: t_key('SetupTitle'),
     width: 880,
     height: 820,
     resizable: true,                // ResizeMode 等价
@@ -180,7 +183,7 @@ export function open_first_run(ctx: common.Context): void {
 struct FirstRunSetupWindow {
   /** 当前步骤（0..4）。 */
   @State step: number = 0;
-  /** 选中的连接方式（默认 AirPlay：当前最稳、无需签名 ACL）。 */
+  /** 选中的连接方式（默认 AirPlay：无线链路最稳；USB 有线可直接选择）。 */
   @State mode: ConnectMode = 'airplay';
 
   /**
@@ -317,7 +320,7 @@ struct FirstRunSetupWindow {
         .width('100%')
         .margin({ bottom: 16 });
       ModeChoiceCard({
-        label: t('AirPlay 无线投屏'),
+        label: t_key('SetupUsageWirelessOnly'),
         description: t('通过本机与 iPhone 的屏幕镜像连接，无需数据线。'),
         iconName: 'PhoneDesktop24',
         selected: this.mode === 'airplay',
@@ -325,8 +328,8 @@ struct FirstRunSetupWindow {
       })
       .margin({ bottom: 12 });
       ModeChoiceCard({
-        label: t('USB 有线投屏'),
-        description: t('需要额外签名权限，当前以 AirPlay 更稳定。'),
+        label: t_key('SetupUsageWiredOnly'),
+        description: t('通过数据线直连 iPhone，不依赖局域网。'),
         iconName: 'PhoneDesktop24',
         selected: this.mode === 'usb',
         on_select: (): void => { this.mode = 'usb'; },
@@ -348,7 +351,7 @@ struct FirstRunSetupWindow {
         .margin({ bottom: 16 });
       // 一张说明卡（原版 SetupToolCard 形态）。
       Column() {
-        Text(this.mode === 'airplay' ? t('AirPlay 无线投屏') : t('USB 有线投屏'))
+        Text(this.mode === 'airplay' ? t_key('SetupUsageWirelessOnly') : t_key('SetupUsageWiredOnly'))
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
           .fontColor(DARK.TEXT)
@@ -356,7 +359,7 @@ struct FirstRunSetupWindow {
           .margin({ bottom: 10 });
         Text(this.mode === 'airplay'
           ? t('在 iPhone 上，从右上角向下滑动打开控制中心，点「屏幕镜像」，选择本机名称。')
-          : t('USB 模式当前需要额外权限，建议先用 AirPlay 完成首次投屏。'))
+          : t('用数据线连接 iPhone 与本机，插上后按提示完成「信任此电脑」即可开始投屏。'))
           .fontSize(13)
           .fontColor(DARK.MUTED_TEXT)
           .lineHeight(20)
@@ -389,12 +392,7 @@ struct FirstRunSetupWindow {
           .lineHeight(20)
           .width('100%')
           .margin({ bottom: 10 });
-        Text(t('已知限制：录制与推流尚未实现。'))
-          .fontSize(13)
-          .fontColor(DARK.MUTED_TEXT)
-          .lineHeight(20)
-          .width('100%');
-      }
+                Blank().height(0)      }
       .width('100%')
       .padding(18)
       .borderRadius(RADIUS_CARD)
@@ -421,7 +419,7 @@ struct FirstRunSetupWindow {
       .alignItems(VerticalAlign.Center)
       .margin({ bottom: 16 });
 
-      Text(t('完成'))
+      Text(t_key('Close'))
         .fontSize(26)
         .fontWeight(FontWeight.Bold)
         .fontColor(DARK.TEXT)
@@ -481,7 +479,7 @@ struct FirstRunSetupWindow {
       //   （传进去会报"未知属性"）。这里的禁用态改用通用属性 .enabled() 表达，
       //   语义一致：禁用后既不响应点击、PrimaryButton 那套灰化观感也照样生效。
       SecondaryButton({
-        label: t('上一步'),
+        label: t_key('WizardPrevious'),
         minButtonWidth: 96,
         on_action: (): void => { this.go_prev(); },
       })
@@ -491,14 +489,14 @@ struct FirstRunSetupWindow {
       Row() {
         if (this.step < STEP_KEYS.length - 1) {
           SecondaryButton({
-            label: t('跳过'),
+            label: t_key('SetupSkip'),
             minButtonWidth: 96,
             on_action: (): void => { this.finish(); },
           })
             .margin({ right: 8 });
         }
         PrimaryButton({
-          label: this.step === STEP_KEYS.length - 1 ? t('开始使用') : t('下一步'),
+          label: this.step === STEP_KEYS.length - 1 ? t_key('WizardFinish') : t_key('WizardNext'),
           minButtonWidth: 112,
           on_action: (): void => { this.go_next(); },
         });
@@ -513,7 +511,7 @@ struct FirstRunSetupWindow {
     Column() {
       SubWindowShell({
         windowName: WINDOW_NAME,
-        title: t('首启向导'),
+        title: t_key('SetupTitle'),
         gap: SUBWINDOW_ROW_GAP,
         hasNotice: false,
         hasFooter: false,

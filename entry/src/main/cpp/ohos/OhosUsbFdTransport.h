@@ -8,8 +8,8 @@
 //
 //   A. USB DDK（ohos.permission.ACCESS_DDK_USB）
 //      · 权限是 system_basic + provisionEnable=true ⇒ 必须进签名 profile 的
-//        allowed-acls。本工程的 profile 由 AGC 签发、本地改不了 ⇒ 装包被拒
-//        （9568289）。**这条���上不了**。
+//        allowed-acls。该 ACL 已于 2026-11-08 核实放行（DevEco 自动签名代申请），
+//        带声明的 HAP 可直接安装、OH_Usb_Init() 不再返回 201。
 //      · 设备按 VID/PID 过滤后才出现在 OH_Usb_GetDevices() 里 ⇒ 还依赖驱动
 //        扩展被 bind，绑定失败同样枚举为空。
 //

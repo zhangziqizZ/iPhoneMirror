@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // AdvancedSettingsWindow.ets —— 子窗口 1/20：高级 USB 设置
 //
 // 逐项对照上游 src/App/Windows/AdvancedSettingsWindow.xaml（41 行）
@@ -61,7 +63,7 @@ import {
   SubWindowSpec,
 } from '../../common/SubWindow';
 import { MUTED_TEXT, TEXT } from '../../common/Theme';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_advanced_settings';
 const DOMAIN: number = 0x0100;
@@ -97,7 +99,7 @@ export function open_advanced_settings(ctx: common.Context, args: AdvancedSettin
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: '高级 USB 设置',        // Strings: AdvancedSettingsTitle
+    title: t_key('AdvancedSettingsTitle'),        // Strings: AdvancedSettingsTitle
     width: 520,
     height: 450,
     resizable: false,               // ResizeMode="NoResize"
@@ -158,13 +160,13 @@ struct AdvancedSettingsWindow {
   card_body() {
     Column() {
       // TextBlock AdvancedUsbResolution（隐式 TextBlock 无 FontSize → WPF 默认 12）
-      Text('USB 请求分辨率')
+      Text(t_key('AdvancedUsbResolution'))
         .fontSize(12)
         .fontWeight(FontWeight.Bold)
         .fontColor(TEXT)
         .width('100%');
       // TextBlock AdvancedUsbResolutionHelp：Muted 11 Wrap, Margin 0,6,0,12
-      Text('输入例如 1920×1080。应用后将忽略普通画面预设；关闭高级模式后恢复普通预设。')
+      Text(t_key('AdvancedUsbSizeHint'))
         .fontSize(11)
         .fontColor(MUTED_TEXT)
         .width('100%')
@@ -231,13 +233,13 @@ struct AdvancedSettingsWindow {
   @Builder
   actions() {
     SecondaryButton({
-      label: '关闭高级模式',
+      label: t_key('DisableAdvancedMode'),
       buttonWidth: 150,
       buttonHeight: 40,
       on_action: (): void => { this.on_disable(); },
     });
     PrimaryButton({
-      label: '应用',
+      label: t_key('Apply'),
       buttonWidth: 112,
       buttonHeight: 40,
       on_action: (): void => { this.on_apply(); },
@@ -248,8 +250,8 @@ struct AdvancedSettingsWindow {
     Column() {
       SubWindowShell({
       windowName: WINDOW_NAME,
-      title: '高级 USB 设置',
-      subtitle: '此设置仅作用于当前选中的设备，并直接写入 QuickTime USB 分辨率请求。',
+      title: t_key('AdvancedSettingsTitle'),
+      subtitle: '',
       gap: SUBWINDOW_ROW_GAP,
       actionsSplit: true,   // 左「关闭高级模式」+ 右「应用」
       content: (): void => { this.body(); },

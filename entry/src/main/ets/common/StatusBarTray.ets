@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // StatusBarTray.ets —— 鸿蒙 PC 的「系统托盘」（状态栏图标方案）
 //
 // ★★ 为什么原来那套不算托盘（用户 2026-10-18 反馈"你这根本就不是托盘"）★★
@@ -54,10 +56,12 @@ export class StatusBarTray {
 
   private context: common.UIAbilityContext | null = null;
   private added: boolean = false;
-  /** 左右键事件是否已挂过（statusBarManager.on 无配对 off，只能挂一次）。 */
+  /** 左右键事件是否已挂过（statusBarManager.on 没有配对 off，只能挂一次）。 */
   private eventsRegistered: boolean = false;
   /** 能力复核不通过时的降级回调（由调用方注入，通常是拉起通知托盘）。 */
   private onFallback: (() => void) | null = null;
+  /** 设备能力复核结果：是否不支持状态栏图标接入。 */
+  private capabilityUnsupported: boolean = false;
 
   static shared(): StatusBarTray {
     if (StatusBarTray.instance === null) {
@@ -128,6 +132,7 @@ export class StatusBarTray {
           return;
         }
         hilog.warn(0x0000, TAG, '设备不支持状态栏图标接入，自我降级');
+        this.capabilityUnsupported = true;
         this.removeIcon();
         if (this.onFallback !== null) {
           this.onFallback();
@@ -195,13 +200,13 @@ export class StatusBarTray {
         black: blackMap,
       },
       quickOperation: {
-        title: 'iPhoneMirror',
+        title: 'Mirract',
         height: 1,
         abilityName: '',
         moduleName: 'entry',
       },
       statusBarGroupMenu: this.buildGroupMenu(),
-      hoverTips: 'iPhoneMirror — 点击显示主窗口',
+      hoverTips: 'Mirract — 点击显示主窗口',
     };
     try {
       statusBarManager.addToStatusBar(ctx, item);

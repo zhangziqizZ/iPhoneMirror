@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { GLOW_DEGRADED_KEY, GLOW_ENABLED_KEY } from './WindowServices';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 

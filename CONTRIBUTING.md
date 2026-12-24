@@ -62,6 +62,8 @@
 # 1. 自检（不依赖真机，沙箱里就能跑）
 python3 tools/check_arkts_types.py .      # 类型 0 错 3 警告（napi 28014）即可
 python3 tools/check_alias_narrowing.py .  # 0 处嫌疑
+python3 tools/sync_license_files.py --check   # 许可副本与权威副本一致
+python3 tools/add_spdx_headers.py --check     # 自有源文件 SPDX 头齐全
 
 # 2. C/C++ 翻译单元编译试跑
 bash tools/try_compile.sh cpp/ohos/OhosAirPlayReceiver.cpp   # IM_LINK=1
@@ -99,6 +101,32 @@ python3 tools/check_alias_narrowing.py .
 
 扫 `const alias = x !== undefined; if (alias) use(x);` 这种**靠布尔别名收窄**的写法。
 ArkTS 编译器**不会**做这类收窄，tsc 能过但 ArkTS 真构建会报 **10605999**。
+
+### 3.3 `tools/sync_license_files.py --check`
+
+```bash
+python3 tools/sync_license_files.py --check
+```
+
+校验 `entry/src/main/resources/rawfile/licenses/` 里的六份许可副本与源码树里的
+权威副本**逐字节一致**。GPL-3.0 §4 要求二进制分发必须随附许可证副本，而
+rawfile 是 hvigor 的资源目录 —— 它只认自己目录下的实体文件，改了根 `LICENSE`
+忘了同步，包里就是旧的。漂移时非零退出。
+
+漂移了就跑 `python3 tools/sync_license_files.py`（幂等）重新同步。
+
+### 3.4 `tools/add_spdx_headers.py --check`
+
+```bash
+python3 tools/add_spdx_headers.py --check
+```
+
+校验自有源文件（`cpp/ohos/**` 与 `ets/**`）都带
+`SPDX-License-Identifier: GPL-3.0-only` 头。缺了就跑
+`python3 tools/add_spdx_headers.py`（幂等）补齐。
+
+> `cpp/Core/**` 与 `cpp/third_party/**` 是逐字节上游拷贝，按 § 1.1 刻意**不补** ——
+> 插一行注释就破坏「逐字节一致」这条可校验的不变式。
 
 详见 [`docs/移植说明.md`](docs/移植说明.md) § 七「自检脚本」。
 
@@ -197,6 +225,8 @@ ArkTS 编译器**不会**做这类收窄，tsc 能过但 ArkTS 真构建会报 *
 - [ ] `LATEST_RELEASE` 常量同步了（整体替换成最新一版，不要堆旧版条目）
 - [ ] `tools/check_arkts_types.py .` 0 错（警告仅 napi 28014）
 - [ ] `tools/check_alias_narrowing.py .` 0 嫌
+- [ ] `tools/sync_license_files.py --check` 通过（改了 LICENSE / THIRD_PARTY_NOTICES 必须重跑）
+- [ ] `tools/add_spdx_headers.py --check` 通过（新增源文件必须带 SPDX 头）
 - [ ] 真机编译通过、跑通主流程
 - [ ] 没塞 print / 没改函数行为 / 没动上游变量名
 - [ ] commit message 符合 § 五

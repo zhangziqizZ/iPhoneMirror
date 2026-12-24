@@ -167,11 +167,11 @@ raop_rtp_mirror_thread_time(void *arg)
     struct sockaddr_storage saddr;
     socklen_t saddrlen;
     unsigned char packet[128];
-    unsigned int packetlen;
-    int first = 0;
-    unsigned char time[48]={35,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
-    uint64_t base = now_us();
-    uint64_t rec_pts = 0;
+
+    /* NTP 时间同步：收到 iPhone 的请求后立即按标准 NTP Mode=4 回包。
+     * 原实现每收一包后在 time_cond 上阻塞等待 1 秒（回包频率被压到约 1Hz）、
+     * Origin(24..31) 恒为 0（iPhone 无法配对请求而丢弃应答）、且时间基准错误，
+     * 导致时钟同步无法建立、iPhone 发出首帧后停止推流。 */
     while (1) {
         MUTEX_LOCK(raop_rtp_mirror->run_mutex);
         if (!raop_rtp_mirror->running) {
@@ -179,70 +179,52 @@ raop_rtp_mirror_thread_time(void *arg)
             break;
         }
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
-        uint64_t send_time = now_us() - base + rec_pts;
-
-        byteutils_put_timeStamp(time, 40, send_time);
-        logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror_thread_time send time 48 bytes, port = %d", raop_rtp_mirror->mirror_timing_rport);
-        struct sockaddr_in *addr = (struct sockaddr_in *)&raop_rtp_mirror->remote_saddr;
-        addr->sin_port = htons(raop_rtp_mirror->mirror_timing_rport);
-        int sendlen = sendto(raop_rtp_mirror->mirror_time_sock, (char *)time, sizeof(time), 0, (struct sockaddr *) &raop_rtp_mirror->remote_saddr, raop_rtp_mirror->remote_saddr_len);
-        logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror_thread_time sendlen = %d", sendlen);
 
         fd_set rfds;
-        struct timeval tv;
-        int nfds, ret;
-        /* Set timeout value to 1ms (reduced from 5ms for lower latency) */
-        tv.tv_sec = 0;
-        tv.tv_usec = 1000;
-
-        /* Get the correct nfds value and set rfds */
         FD_ZERO(&rfds);
         FD_SET(raop_rtp_mirror->mirror_time_sock, &rfds);
-        nfds = raop_rtp_mirror->mirror_time_sock + 1;
-        ret = select(nfds, &rfds, NULL, NULL, &tv);
-        if (ret == 0) {
-            /* Timeout happened */
-            sleepms(10);  // Reduced from 1000ms to 10ms to minimize video latency
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 10000; /* 10ms：空闲不占 CPU，停止时也能快速退出 join */
+        int ret = select(raop_rtp_mirror->mirror_time_sock + 1, &rfds, NULL, NULL, &tv);
+        if (ret < 0) {
+            if (errno == EINTR) continue;
+            sleepms(5);
             continue;
         }
+        if (ret == 0) continue;
 
         saddrlen = sizeof(saddr);
-        packetlen = recvfrom(raop_rtp_mirror->mirror_time_sock, (char *)packet, sizeof(packet), 0,
-                             (struct sockaddr *)&saddr, &saddrlen);
-        logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror_thread_time receive time packetlen = %d", packetlen);
-        // 16-24 The time when the system clock was last set or updated
-        uint64_t Reference_Timestamp = byteutils_read_timeStamp(packet, 16);
-        // 24-32 Local time of sender when NTP request leaves sender. T1
-        uint64_t Origin_Timestamp = byteutils_read_timeStamp(packet, 24);
-        // 32-40 Local time of receiver when NTP request arrives at receiver. T2
-        uint64_t Receive_Timestamp = byteutils_read_timeStamp(packet, 32);
-        // 40-48 Transmit Timestamp: Local time of responder when response leaves responder. T3
-        uint64_t Transmit_Timestamp = byteutils_read_timeStamp(packet, 40);
+        ssize_t packetlen = recvfrom(raop_rtp_mirror->mirror_time_sock, (char *)packet,
+                                     sizeof(packet), 0, (struct sockaddr *)&saddr, &saddrlen);
+        uint64_t recv_us = now_us();
+        if (packetlen < 48) continue;
 
-        // FIXME: Let's just write it simply for now
-        rec_pts = Receive_Timestamp;
+        unsigned char time[48];
+        memset(time, 0, sizeof(time));
+        time[0] = (unsigned char)((packet[0] & 0x38) | 0x24); /* LI 保留, VN=4, Mode=4 server */
+        time[1] = 2;      /* Stratum */
+        time[2] = packet[2]; /* Poll */
+        time[3] = (unsigned char)(-16); /* Precision (~15us) */
+                byteutils_put_timeStamp(time, 16, recv_us); /* Reference Timestamp */
+        /* Origin Timestamp = 请求包的 Transmit Timestamp（原样回显供对端配对） */
+        memcpy(time + 24, packet + 40, 8);
+        /* Receive Timestamp = 本地收到请求的时刻 */
+        byteutils_put_timeStamp(time, 32, recv_us);
+        /* Transmit Timestamp = 本地发出应答的时刻 */
+        byteutils_put_timeStamp(time, 40, now_us());
 
-        if (first == 0) {
-            first++;
-        } else {
-            struct timeval now;
-            struct timespec outtime;
-#ifndef WIN32
-            MUTEX_LOCK(raop_rtp_mirror->time_mutex);
-#endif // !WIN32
-            gettimeofday(&now, NULL);
-            outtime.tv_sec = now.tv_sec + 1;  // Reduced from 3 to 1 second for faster timeout
-            outtime.tv_nsec = now.tv_usec * 1000;
-            int ret = pthread_cond_timedwait(&raop_rtp_mirror->time_cond, &raop_rtp_mirror->time_mutex, &outtime);
-#ifndef WIN32
-            MUTEX_UNLOCK(raop_rtp_mirror->time_mutex);
-#endif // !WIN32
-            //sleepms(3000);
-        }
+        struct sockaddr_storage dest;
+        memcpy(&dest, &raop_rtp_mirror->remote_saddr, sizeof(dest));
+        struct sockaddr_in *addr = (struct sockaddr_in *)&dest;
+        addr->sin_port = htons(raop_rtp_mirror->mirror_timing_rport);
+        sendto(raop_rtp_mirror->mirror_time_sock, (char *)time, sizeof(time), 0,
+               (struct sockaddr *)&dest, raop_rtp_mirror->remote_saddr_len);
     }
     logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Exiting UDP raop_rtp_mirror_thread_time thread");
     return 0;
 }
+
 //#define DUMP_H264
 
 static THREAD_RETVAL
@@ -270,14 +252,17 @@ raop_rtp_mirror_thread(void *arg)
     assert(raop_rtp_mirror);
 
     int exceptionExit = 0;
-#ifdef DUMP_H264
-    // C decrypted
-    FILE* file = fopen("demo.h264", "wb");
-    // encrypted source file
-    FILE* file_source = fopen("demo.source", "wb");
+#define MIRROR_MAX_BODY_SIZE (32 * 1024 * 1024)
+    /* header 与 body 分段跨迭代累积：任何一次短读/超时都不会丢字节或错位的边界。 */
+    unsigned int hdr_read = 0;
+    unsigned char *body_buf = NULL;
+    int body_size = 0;
+    int body_read = 0;
+    int body_type = 0;
+    unsigned char body_type_hi = 0;
+    short body_option = 0;
+    uint64_t body_ntp = 0;
 
-    FILE* file_len = fopen("demo.len", "wb");
-#endif
     while (1) {
         fd_set rfds;
         struct timeval tv;
@@ -288,267 +273,250 @@ raop_rtp_mirror_thread(void *arg)
             break;
         }
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
-        /* Set timeout value to 1ms (reduced from 5ms for lower latency) */
-        tv.tv_sec = 0;
-        tv.tv_usec = 1000;
 
-        /* Get the correct nfds value and set rfds */
-        FD_ZERO(&rfds);
-        if (stream_fd == -1) {
-            FD_SET(raop_rtp_mirror->mirror_data_sock, &rfds);
-            nfds = raop_rtp_mirror->mirror_data_sock+1;
-        } else {
-            FD_SET(stream_fd, &rfds);
-            nfds = stream_fd+1;
+        if (stream_fd != -1 && body_buf == NULL && hdr_read == 128) {
+            /* 上一个 header 已读满但尚未进入 body 读取：不应到达（防御复位） */
+            hdr_read = 0;
         }
-        ret = select(nfds, &rfds, NULL, NULL, &tv);
-        if (ret == 0) {
-            /* Timeout happened */
-            continue;
-        } else if (ret == -1) {
-            /* FIXME: Error happened */
-            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in select");
-            exceptionExit = 1;
-            break;
-        }
-        if (stream_fd == -1 && FD_ISSET(raop_rtp_mirror->mirror_data_sock, &rfds)) {
-            struct sockaddr_storage saddr;
-            socklen_t saddrlen;
 
-            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Accepting client");
-            saddrlen = sizeof(saddr);
-            stream_fd = accept(raop_rtp_mirror->mirror_data_sock, (struct sockaddr *)&saddr, &saddrlen);
+        /* body 未读完时优先继续读 body（socket 已有剩余数据，直接 recv 即可） */
+        if (body_buf == NULL) {
+            tv.tv_sec = 0;
+            tv.tv_usec = 2000;
+            FD_ZERO(&rfds);
             if (stream_fd == -1) {
-                /* FIXME: Error happened */
-                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in accept %d %s", errno, strerror(errno));
+                FD_SET(raop_rtp_mirror->mirror_data_sock, &rfds);
+                nfds = raop_rtp_mirror->mirror_data_sock + 1;
+            } else {
+                FD_SET(stream_fd, &rfds);
+                nfds = stream_fd + 1;
+            }
+            ret = select(nfds, &rfds, NULL, NULL, &tv);
+            if (ret == 0) continue;
+            if (ret < 0) {
+                if (errno == EINTR) continue;
+                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in select %d", errno);
                 exceptionExit = 1;
                 break;
             }
         }
-        if (stream_fd != -1 && FD_ISSET(stream_fd, &rfds)) {
-            // packetlen initially 0
-            ret = recv(stream_fd, packet + readstart, 4 - readstart, 0);
+
+        if (stream_fd == -1) {
+            if (!FD_ISSET(raop_rtp_mirror->mirror_data_sock, &rfds)) continue;
+            struct sockaddr_storage saddr;
+            socklen_t saddrlen = sizeof(saddr);
+            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Accepting client");
+            stream_fd = accept(raop_rtp_mirror->mirror_data_sock, (struct sockaddr *)&saddr, &saddrlen);
+            if (stream_fd == -1) {
+                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in accept %d", errno);
+                exceptionExit = 1;
+                break;
+            }
+            /* 200ms 接收超时：保证 recv 不会在 stop 关闭 listener 时永久阻塞，
+             * 从而让 raop_rtp_mirror_stop 的 THREAD_JOIN 不再卡死（卡顿/假死根因之一）。 */
+            struct timeval rto;
+            rto.tv_sec = 0;
+            rto.tv_usec = 200000;
+            setsockopt(stream_fd, SOL_SOCKET, SO_RCVTIMEO, (char *)&rto, sizeof(rto));
+            int one = 1;
+            setsockopt(stream_fd, SOL_SOCKET, SO_KEEPALIVE, (char *)&one, sizeof(one));
+            hdr_read = 0;
+        }
+
+        /* ① 读满 128 字节 header（短读保留进度继续等后续字节） */
+        while (body_buf == NULL && hdr_read < 128) {
+            ret = (int)recv(stream_fd, (char *)(packet + hdr_read), 128 - hdr_read, 0);
+            if (ret > 0) {
+                hdr_read += (unsigned int)ret;
+                continue;
+            }
             if (ret == 0) {
-                /* TCP socket closed */
                 logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "TCP socket closed");
                 exceptionExit = 1;
                 break;
-            } else if (ret == -1) {
-                /* FIXME: Error happened */
-                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in recv");
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+                int still_running = raop_rtp_mirror->running;
+                MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+                if (!still_running) break;
+                continue;
+            }
+            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in header recv %d", errno);
+            exceptionExit = 1;
+            break;
+        }
+        if (exceptionExit || !raop_rtp_mirror->running) {
+            if (!raop_rtp_mirror->running) { exceptionExit = 0; break; }
+            break;
+        }
+
+        if (body_buf == NULL && hdr_read == 128) {
+            body_size = byteutils_get_int(packet, 0);
+            body_type_hi = packet[4];
+            body_type = (short)(byteutils_get_short(packet, 4) & 0xff);
+            body_option = byteutils_get_short(packet, 6);
+            body_ntp = byteutils_get_long(packet, 8);
+            if (body_size < 0 || body_size > MIRROR_MAX_BODY_SIZE) {
+                logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                           "raop_rtp_mirror invalid payload size %d, dropping connection", body_size);
                 exceptionExit = 1;
                 break;
             }
-            readstart += ret;
-            if (readstart < 4) {
+            body_buf = (unsigned char *)malloc((size_t)(body_size > 0 ? body_size : 1));
+            if (body_buf == NULL) {
+                logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror body malloc failed");
+                exceptionExit = 1;
+                break;
+            }
+            body_read = 0;
+            hdr_read = 0;
+        }
+
+        /* ② 读满 body_size 字节 payload */
+        while (body_buf != NULL && body_read < body_size) {
+            ret = (int)recv(stream_fd, (char *)(body_buf + body_read), body_size - body_read, 0);
+            if (ret > 0) {
+                body_read += ret;
                 continue;
             }
-            if ((packet[0] == 80 && packet[1] == 79 && packet[2] == 83 && packet[3] == 84) || (packet[0] == 71 && packet[1] == 69 && packet[2] == 84)) {
-                // POST or GET
-                logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "handle http data");
+            if (ret == 0) {
+                logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "TCP socket closed during body");
+                exceptionExit = 1;
+                break;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+                int still_running = raop_rtp_mirror->running;
+                MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+                if (!still_running) break;
+                continue;
+            }
+            logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "Error in body recv %d", errno);
+            exceptionExit = 1;
+            break;
+        }
+        if (exceptionExit || body_buf == NULL || body_read < body_size) {
+            if (body_buf != NULL) { free(body_buf); body_buf = NULL; }
+            body_read = 0; body_size = 0;
+            if (!raop_rtp_mirror->running) exceptionExit = 0;
+            break;
+        }
+
+        /* ③ body 已完整消费：处理或安全丢弃，字节流始终保持对齐 */
+        if (body_type == 0) {
+            uint64_t payloadntp = body_ntp;
+            if (pts_base == 0) {
+                pts_base = ntptopts(payloadntp);
             } else {
-                // normal data block
-                do {
-                    // read remaining 124 bytes
-                    ret = recv(stream_fd, packet + readstart, 128 - readstart, 0);
-                    readstart = readstart + ret;
-                } while (readstart < 128);
-                int payloadsize = byteutils_get_int(packet, 0);
-                // FIXME: The calculation method here needs to be confirmed
-                short payloadtype = (short) (byteutils_get_short(packet, 4) & 0xff);
-                short payloadoption = byteutils_get_short(packet, 6);
-
-                // process content data
-                if (payloadtype == 0) {
-                    uint64_t payloadntp = byteutils_get_long(packet, 8);
-                    // read time
-                    if (pts_base == 0) {
-                        pts_base = ntptopts(payloadntp);
-                    } else {
-                        pts =  ntptopts(payloadntp) - pts_base;
+                pts = ntptopts(payloadntp) - pts_base;
+            }
+            unsigned char *payload_in = body_buf;
+            unsigned char *payload = (unsigned char *)malloc((size_t)(body_size > 0 ? body_size : 1));
+            body_buf = NULL; /* 所有权交给 payload_in，下方统一释放 */
+            if (payload != NULL) {
+                mirror_buffer_decrypt(raop_rtp_mirror->buffer, payload_in, payload, body_size);
+                int nalu_size = 0;
+                int nalu_num = 0;
+                int valid_data = 1;
+                while (nalu_size < body_size) {
+                    if (nalu_size + 4 > body_size) { valid_data = 0; break; }
+                    int nc_len = ((int)(unsigned char)payload[nalu_size + 0] << 24)
+                               | ((int)(unsigned char)payload[nalu_size + 1] << 16)
+                               | ((int)(unsigned char)payload[nalu_size + 2] << 8)
+                               | ((int)(unsigned char)payload[nalu_size + 3]);
+                    if (nc_len <= 0 || nc_len > body_size - nalu_size - 4) {
+                        valid_data = 0;
+                        break;
                     }
-                    // this is encrypted data
-                    unsigned char* payload_in = malloc(payloadsize);
-                    unsigned char* payload = malloc(payloadsize);
-                    readstart = 0;
-                    do {
-                        // payload data
-                        ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                        readstart = readstart + ret;
-                    } while (readstart < payloadsize);
-                    //logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "readstart = %d", readstart);
-#ifdef DUMP_H264
-                    fwrite(payload_in, payloadsize, 1, file_source);
-                    fwrite(&readstart, sizeof(readstart), 1, file_len);
-#endif
-                    // decrypt data
-                    mirror_buffer_decrypt(raop_rtp_mirror->buffer, payload_in, payload, payloadsize);
-                    int nalu_size = 0;
-                    int nalu_num = 0;
-                    // ★ 2026-10-04 修复**收包线程死锁**（用户现场：已收 204 帧后
-                    //   再无任何进展，解码器 0 输出、NAL 账本 slice/IDR/SPS 全 0）。
-                    //
-                    //   原循环在 `nc_len <= 0` 时**既不推进 nalu_size 也不 break**
-                    //   ⇒ 死循环。而这在真实数据上必然发生：nc_len 是 4 字节拼出的
-                    //   int，长度前缀被截断/错位/读到 0 时就是 0（末尾不足 4 字节
-                    //   时读到的更是垃圾）。一旦命中，**整个收包线程永久卡死** ——
-                    //   这条线程同时负责解密与回调，之后所有包都进不来。
-                    //
-                    //   修法（三个都要，缺一个仍会卡）：
-                    //   ① 剩余不足 4 字节 → 直接结束（末尾残缺不是完整 NAL）。
-                    //   ② nc_len <= 0 → 结束（不再把垃圾当长度前缀继续走）。
-                    //   ③ nc_len 超出剩余字节 → 截到剩余长度并结束，避免 nalu_size
-                    //      跳过 payloadsize 后仍在越界读。
-                    //   顺带：改写起始码的循环加了步数上限兜底。
-                    while (nalu_size < payloadsize) {
-                        /* ① 剩余不足 4 字节：不可能是完整的长度前缀 */
-                        if (nalu_size + 4 > payloadsize) {
-                            break;
-                        }
-                        int nc_len = ((int)(unsigned char)payload[nalu_size + 0] << 24)
-                                   | ((int)(unsigned char)payload[nalu_size + 1] << 16)
-                                   | ((int)(unsigned char)payload[nalu_size + 2] << 8)
-                                   | ((int)(unsigned char)payload[nalu_size + 3]);
-                        /* ② 非正长度：数据已损坏或不是长度前缀格式，停止改写 */
-                        if (nc_len <= 0) {
-                            break;
-                        }
-                        /* ③ 长度超出剩余字节：截到剩余并结束（不越界读） */
-                        if (nc_len > payloadsize - nalu_size - 4) {
-                            nc_len = payloadsize - nalu_size - 4;
-                        }
-                        payload[nalu_size + 0] = 0;
-                        payload[nalu_size + 1] = 0;
-                        payload[nalu_size + 2] = 0;
-                        payload[nalu_size + 3] = 1;
-                        //int nalutype = payload[4] & 0x1f;
-                        //logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "nalutype = %d", nalutype);
-                        nalu_size += nc_len + 4;
-                        nalu_num++;
+                    payload[nalu_size + 0] = 0;
+                    payload[nalu_size + 1] = 0;
+                    payload[nalu_size + 2] = 0;
+                    payload[nalu_size + 3] = 1;
+                    int nal_off = nalu_size + 4;
+                    if (nal_off < body_size && (payload[nal_off] & 0x80) != 0) {
+                        valid_data = 0;
+                        break;
                     }
-                    //logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "nalu_size = %d, payloadsize = %d nalu_num = %d", nalu_size, payloadsize, nalu_num);
-
-                    // write to file
-#ifdef DUMP_H264
-                    fwrite(payload, payloadsize, 1, file);
-#endif
+                    nalu_size += nc_len + 4;
+                    nalu_num++;
+                }
+                if (!valid_data || nalu_num == 0) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_WARNING,
+                               "raop_rtp_mirror drop invalid encrypted frame (size=%d)", body_size);
+                } else {
                     h264_decode_struct h264_data;
-                    h264_data.data_len = payloadsize;
+                    h264_data.data_len = body_size;
                     h264_data.data = payload;
                     h264_data.frame_type = 1;
                     h264_data.pts = pts;
                     raop_rtp_mirror->callbacks.video_process(raop_rtp_mirror->callbacks.cls, &h264_data, raop_rtp_mirror->remoteName, raop_rtp_mirror->remoteDeviceId);
-                    free(payload_in);
-                    free(payload);
-                } else if ((payloadtype & 255) == 1) {
-                    float mWidthSource = byteutils_get_float(packet, 40);
-                    float mHeightSource = byteutils_get_float(packet, 44);
-                    float mWidth = byteutils_get_float(packet, 56);
-                    float mHeight =byteutils_get_float(packet, 60);
-                    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "mWidthSource = %f mHeightSource = %f mWidth = %f mHeight = %f", mWidthSource, mHeightSource, mWidth, mHeight);
-                    /*int mRotateMode = 0;
-
-                    int p = payloadtype >> 8;
-                    if (p == 4) {
-                        mRotateMode = 1;
-                    } else if (p == 7) {
-                        mRotateMode = 3;
-                    } else if (p != 0) {
-                        mRotateMode = 2;
-                    }*/
-
-                    // sps_pps this data is not encrypted
-                    unsigned char* payload = malloc(payloadsize);
-                    readstart = 0;
-                    do {
-                        // payload data
-                        ret = recv(stream_fd, payload + readstart, payloadsize - readstart, 0);
-                        readstart = readstart + ret;
-                    } while (readstart < payloadsize);
-                    h264codec_t h264;
-                    h264.version = payload[0];
-                    h264.profile_high = payload[1];
-                    h264.compatibility = payload[2];
-                    h264.level = payload[3];
-                    h264.reserved6andNAL = payload[4];
-                    h264.reserved3andSPS = payload[5];
-                    h264.lengthofSPS = (short) (((payload[6] & 255) << 8) + (payload[7] & 255));
-                    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "lengthofSPS = %d", h264.lengthofSPS);
-                    h264.sequence = malloc(h264.lengthofSPS);
-                    memcpy(h264.sequence, payload + 8, h264.lengthofSPS);
-                    h264.numberOfPPS = payload[h264.lengthofSPS + 8];
-                    h264.lengthofPPS = (short) (((payload[h264.lengthofSPS + 9] & 2040) + payload[h264.lengthofSPS + 10]) & 255);
-                    h264.picture_parameter_set = malloc(h264.lengthofPPS);
-                    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "lengthofPPS = %d", h264.lengthofPPS);
-                    memcpy(h264.picture_parameter_set, payload + h264.lengthofSPS + 11, h264.lengthofPPS);
-                    if (h264.lengthofSPS + h264.lengthofPPS < 102400) {
-                        // copy sps_pps
-                        int sps_pps_len = (h264.lengthofSPS + h264.lengthofPPS) + 8;
-                        unsigned char* sps_pps = malloc(sps_pps_len);
-                        sps_pps[0] = 0;
-                        sps_pps[1] = 0;
-                        sps_pps[2] = 0;
-                        sps_pps[3] = 1;
-                        memcpy(sps_pps + 4, h264.sequence, h264.lengthofSPS);
-                        sps_pps[h264.lengthofSPS + 4] = 0;
-                        sps_pps[h264.lengthofSPS + 5] = 0;
-                        sps_pps[h264.lengthofSPS + 6] = 0;
-                        sps_pps[h264.lengthofSPS + 7] = 1;
-                        memcpy(sps_pps + h264.lengthofSPS + 8, h264.picture_parameter_set, h264.lengthofPPS);
-#ifdef DUMP_H264
-                        fwrite(sps_pps, sps_pps_len, 1, file);
-#endif
-                        h264_decode_struct h264_data;
-                        h264_data.data_len = sps_pps_len;
-                        h264_data.data = sps_pps;
-                        h264_data.frame_type = 0;
-                        h264_data.pts = 0;
-                        raop_rtp_mirror->callbacks.video_process(raop_rtp_mirror->callbacks.cls, &h264_data, raop_rtp_mirror->remoteName, raop_rtp_mirror->remoteDeviceId);
-                        free(sps_pps);
-                    }
-                    free(payload);
-                    free(h264.picture_parameter_set);
-                    free(h264.sequence);
-                } else if (payloadtype == (short) 2) {
-                    readstart = 0;
-                    if (payloadsize > 0) {
-                        unsigned char* payload_in = malloc(payloadsize);
-                        do {
-                            ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                            readstart = readstart + ret;
-                        } while (readstart < payloadsize);
-						free(payload_in);
-                    }
-                } else if (payloadtype == (short) 4) {
-                    readstart = 0;
-                    if (payloadsize > 0) {
-                        unsigned char* payload_in = malloc(payloadsize);
-                        do {
-                            ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                            readstart = readstart + ret;
-                        } while (readstart < payloadsize);
-						free(payload_in);
-                    }
-                } else {
-                    readstart = 0;
-                    if (payloadsize > 0) {
-                        unsigned char* payload_in = malloc(payloadsize);
-                        do {
-                            ret = recv(stream_fd, payload_in + readstart, payloadsize - readstart, 0);
-                            readstart = readstart + ret;
-                        } while (readstart < payloadsize);
-                        free(payload_in);
-                    }
                 }
             }
-            memset(packet, 0 , 128);
-            readstart = 0;
+            free(payload);
+            free(payload_in);
+        } else if ((body_type & 255) == 1) {
+            /* SPS/PPS 配置包（未加密）。严格边界校验 AVCDecoderConfigurationRecord，
+             * 原实现 PPS 长度公式错误且缺少 payloadsize 校验，易读越界或产出残缺参数集。 */
+            unsigned char *payload = body_buf;
+            body_buf = NULL;
+            if (body_size >= 11 && body_type_hi == 0x01) {
+                int lengthofSPS = (((payload[6] & 255) << 8) + (payload[7] & 255));
+                if (lengthofSPS > 0 && 8 + lengthofSPS + 3 <= body_size) {
+                    int pps_count_off = 8 + lengthofSPS;
+                    int lengthofPPS = ((payload[pps_count_off + 1] & 255) << 8) | (payload[pps_count_off + 2] & 255);
+                    int pps_data_off = pps_count_off + 3;
+                    if (lengthofPPS > 0 && pps_data_off + lengthofPPS <= body_size) {
+                        int sps_pps_len = lengthofSPS + lengthofPPS + 8;
+                        if (sps_pps_len < 102400) {
+                            unsigned char *sps_pps = (unsigned char *)malloc((size_t)sps_pps_len);
+                            if (sps_pps != NULL) {
+                                sps_pps[0] = 0; sps_pps[1] = 0; sps_pps[2] = 0; sps_pps[3] = 1;
+                                memcpy(sps_pps + 4, payload + 8, (size_t)lengthofSPS);
+                                sps_pps[lengthofSPS + 4] = 0;
+                                sps_pps[lengthofSPS + 5] = 0;
+                                sps_pps[lengthofSPS + 6] = 0;
+                                sps_pps[lengthofSPS + 7] = 1;
+                                memcpy(sps_pps + lengthofSPS + 8, payload + pps_data_off, (size_t)lengthofPPS);
+                                h264_decode_struct h264_data;
+                                h264_data.data_len = sps_pps_len;
+                                h264_data.data = sps_pps;
+                                h264_data.frame_type = 0;
+                                h264_data.pts = 0;
+                                raop_rtp_mirror->callbacks.video_process(raop_rtp_mirror->callbacks.cls, &h264_data, raop_rtp_mirror->remoteName, raop_rtp_mirror->remoteDeviceId);
+                                free(sps_pps);
+                            }
+                        }
+                    } else {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_WARNING,
+                                   "raop_rtp_mirror skip bad PPS bounds (pps=%d, size=%d)", lengthofPPS, body_size);
+                    }
+                } else {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_WARNING,
+                               "raop_rtp_mirror skip bad SPS bounds (sps=%d, size=%d)", lengthofSPS, body_size);
+                }
+            }
+            free(payload);
+        } else {
+            /* 0x02 心跳、0x05 streaming report 及其它类型：body 已完整读取，直接丢弃。 */
+            free(body_buf);
+            body_buf = NULL;
         }
+        body_read = 0;
+        body_size = 0;
+        memset(packet, 0, 128);
     }
+
+    if (body_buf != NULL) free(body_buf);
+    (void)body_option;
 
     /* Close the stream file descriptor */
     if (stream_fd != -1) {
         closesocket(stream_fd);
+    }
+    /* 正常停机（running==0）退出循环时不触发 exception 线程，避免与 raop_rtp_mirror_stop 交叉 join 死锁 */
+    if (exceptionExit && !raop_rtp_mirror->running) {
+        exceptionExit = 0;
     }
     if (exceptionExit) {
         if (raop_rtp_mirror->thread_exit_exception != NULL) {

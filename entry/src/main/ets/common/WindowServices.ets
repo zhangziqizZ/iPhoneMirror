@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // WindowServices.ets —— 子窗口与主窗口之间的服务注册表
 //
 // ── 为什么需要它 ────────────────────────────────────────────────────────────
@@ -359,6 +361,16 @@ export const STANDALONE_PAGE: string = 'pages/windows/StandalonePreviewWindow';
 
 /** 独立窗口 Ability 名（module.json5 的 abilities 里注册）。 */
 export const STANDALONE_ABILITY: string = 'StandalonePreviewAbility';
+
+// ── 另外两个「可独立于主窗口」的正常窗口（同为独立 UIAbility）──────────
+// 与独立预览窗口同一条理由：子窗口生命周期挂在主窗口上，主窗口最小化/切后台
+// 就跟着不显示。页面仍在 main_pages.json 注册，startAbility 时按 abilityName 拉起。
+/** 确认设备信任状态：页面 / Ability。 */
+export const DEVICE_TRUST_PAGE: string = 'pages/windows/DeviceTrustWindow';
+export const DEVICE_TRUST_ABILITY: string = 'DeviceTrustAbility';
+/** 开发者详细信息独立窗口：页面 / Ability。 */
+export const DEV_DETAILS_PAGE: string = 'pages/windows/DeveloperDetailsWindow';
+export const DEV_DETAILS_ABILITY: string = 'DeveloperDetailsAbility';
 
 /**
  * 独立窗口是否**真的活着**（由独立窗口页面/Ability 自己维护）。

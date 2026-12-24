@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // DeviceBindingWindow.ets —— 子窗口：设备绑定器（USB / AirPlay / Bluetooth 身份绑定）
 //
 // 逐项对照上游 src/App/Windows/DeviceBindingWindow.xaml（27 行，单行压缩排版）
@@ -176,7 +178,7 @@ import { BluetoothHidPeripheral, BluetoothHidClient } from '../../common/Bluetoo
 import {
   open_bluetooth_connection, WINDOW_NAME as BLUETOOTH_CONNECTION_WINDOW_NAME,
 } from './BluetoothConnectionWindow';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_device_binding';
 const DOMAIN: number = 0x0100;
@@ -194,54 +196,54 @@ export const PROFILES_KEY: string = 'im.deviceBinding.profiles';
 // ───────────────────── Strings（逐键标注） ─────────────────────
 
 const S_TITLE = (): string => t('设备绑定器');                          // DeviceBindingTitle
-const S_SUBTITLE = (): string => t('以真实设备档案管理 USB、AirPlay 和 Bluetooth 身份绑定。');// DeviceBindingSubtitle
-const S_PROFILES = (): string => t('我的设备档案');// DeviceBindingProfiles
+const S_SUBTITLE = (): string => t_key('DeviceBindingWorkspaceHint');// DeviceBindingSubtitle
+const S_PROFILES = (): string => t_key('DeviceBindingProfiles');// DeviceBindingProfiles
 const S_ADD_TOOLTIP = (): string => t('添加 AirPlay 设备档案');// DeviceBindingAddProfileToolTip
-const S_RENAME = (): string => t('重命名档案');// DeviceBindingRenameProfile
-const S_DELETE = (): string => t('删除档案');// DeviceBindingDeleteProfile
-const S_SELECT_PROFILE = (): string => t('选择设备档案');// DeviceBindingSelectProfile
-const S_PROFILE_DESC = (): string => t('为此档案选择并管理三种连接身份。');// DeviceBindingProfileDescription
-const S_WIRED = (): string => t('有线 USB');// DeviceBindingWired
+const S_RENAME = (): string => t_key('DeviceBindingRenameProfile');// DeviceBindingRenameProfile
+const S_DELETE = (): string => t_key('DeviceBindingDeleteProfile');// DeviceBindingDeleteProfile
+const S_SELECT_PROFILE = (): string => t_key('DeviceBindingSelectProfile');// DeviceBindingSelectProfile
+const S_PROFILE_DESC = (): string => t_key('DeviceBindingProfileDescription');// DeviceBindingProfileDescription
+const S_WIRED = (): string => t_key('DeviceBindingWired');// DeviceBindingWired
 const S_AIRPLAY = (): string => t('AirPlay');// DeviceBindingAirPlay
 const S_BLUETOOTH = (): string => t('Bluetooth');// DeviceBindingBluetooth
 const S_WIRED_DESC: string =
   '使用数据线连接 iPhone/iPad，解锁设备并在提示时选择“信任”。已连接的 USB 设备会自动建立档案；' +
   '如需为当前档案更换有线身份，可在下方选择后绑定。';            // DeviceBindingWiredDescription
 const S_AIRPLAY_DESC: string =
-  '请让手机与电脑处于同一局域网，在 iPhone/iPad 打开“控制中心”→“屏幕镜像”，选择 iPhoneMirror。' +
+  '请让手机与电脑处于同一局域网，在 iPhone/iPad 打开“控制中心”→“屏幕镜像”，选择 Mirract AirPlay。' +
   '镜像建立后会出现在下方列表；选择它并绑定到此档案。';          // DeviceBindingAirPlayDescription
 const S_BLUETOOTH_DESC: string =
   '点击“连接设备”后，电脑会临时广播 Bluetooth HID 服务。请在 iPhone/iPad 的“设置”→“蓝牙”中' +
   '选择此电脑完成配对，再点击等待窗口中的“下一步”选择 HID 设备。' +
   '完成后只保存绑定，不会启动反控。';                            // DeviceBindingBluetoothDescription
-const S_BIND = (): string => t('绑定选择设备');// DeviceBindingBind
-const S_UNBIND = (): string => t('解绑');                               // DeviceBindingUnbind
-const S_CONNECT = (): string => t('连接设备');// DeviceBindingConnect
+const S_BIND = (): string => t_key('DeviceBindingBind');// DeviceBindingBind
+const S_UNBIND = (): string => t_key('DeviceBindingUnbind');                               // DeviceBindingUnbind
+const S_CONNECT = (): string => t_key('DeviceBindingConnect');// DeviceBindingConnect
 const S_BOUND_NONE = (): string => t('未绑定');// DeviceBindingBound
-const S_BOUND_CONNECTED = (): string => t('已绑定 · 已连接');// DeviceBindingBoundConnected
-const S_BOUND_MIRRORING = (): string => t('已绑定 · 当前镜像');// DeviceBindingBoundMirroring
-const S_BOUND_UNAVAILABLE = (): string => t('已绑定 · 当前不可用');// DeviceBindingBoundUnavailable
-const S_BOUND_DISCONNECTED = (): string => t('已绑定 · 已断开');// DeviceBindingBoundDisconnected
+const S_BOUND_CONNECTED = (): string => t_key('DeviceBindingBoundConnected');// DeviceBindingBoundConnected
+const S_BOUND_MIRRORING = (): string => t_key('DeviceBindingBoundMirroring');// DeviceBindingBoundMirroring
+const S_BOUND_UNAVAILABLE = (): string => t_key('DeviceBindingBoundUnavailable');// DeviceBindingBoundUnavailable
+const S_BOUND_DISCONNECTED = (): string => t_key('DeviceBindingBoundDisconnected');// DeviceBindingBoundDisconnected
 const S_MODEL_UNKNOWN = (): string => t('型号信息待获取');// DeviceBindingModelUnknown
-const S_UNNAMED = (): string => t('未命名设备');// DeviceBindingUnnamedDevice
-const S_CREATE_FAILED = (): string => t('无法创建设备档案。');// DeviceBindingCreateFailed
-const S_RENAME_PROMPT = (): string => t('输入设备档案名称');// DeviceBindingRenamePrompt
+const S_UNNAMED = (): string => t_key('DeviceBindingUnnamedDevice');// DeviceBindingUnnamedDevice
+const S_CREATE_FAILED = (): string => t_key('DeviceBindingCreateFailed');// DeviceBindingCreateFailed
+const S_RENAME_PROMPT = (): string => t_key('DeviceBindingRenamePrompt');// DeviceBindingRenamePrompt
 const S_DELETE_CONFIRMATION: string =
   '删除该设备档案将解除所有已绑定的 USB、AirPlay 和 Bluetooth 身份。是否继续？'; // DeviceBindingDeleteConfirmation
 const S_DELETE_CONFIRM = (): string => t('确认删除？');
-const S_CANCEL = (): string => t('取消');                                // DeviceBindingCancel
-const S_SAVE = (): string => t('应用');// Apply
-const S_USB_OR_AIRPLAY_REQUIRED = (): string => t('请先为该档案绑定 USB 或 AirPlay 设备。');// DeviceBindingUsbOrAirPlayRequired
-const S_BLUETOOTH_START_FAILED = (): string => t('无法启动 Bluetooth HID 连接。请确认电脑蓝牙已开启。');// DeviceBindingBluetoothStartFailed
+const S_CANCEL = (): string => t_key('DeviceBindingCancel');                                // DeviceBindingCancel
+const S_SAVE = (): string => t_key('Apply');// Apply
+const S_USB_OR_AIRPLAY_REQUIRED = (): string => t_key('DeviceBindingUsbOrAirPlayRequired');// DeviceBindingUsbOrAirPlayRequired
+const S_BLUETOOTH_START_FAILED = (): string => t_key('DeviceBindingBluetoothStartFailed');// DeviceBindingBluetoothStartFailed
 
 /** DeviceBindingManager 的拒绝理由（Strings 原文）。 */
-const S_ERR_IDENTITY_REQUIRED = (): string => t('设备身份不能为空。');// DeviceBindingIdentityRequired
-const S_ERR_ALREADY_BOUND = (): string => t('该设备身份已经绑定到设备档案。');// DeviceBindingIdentityAlreadyBound
-const S_ERR_BOUND_ELSEWHERE = (): string => t('该设备身份已绑定到另一台设备档案。');// DeviceBindingIdentityBoundElsewhere
-const S_ERR_PROFILE_NOT_FOUND = (): string => t('设备档案不存在。');// DeviceBindingProfileNotFound
-const S_ERR_INCOMPATIBLE = (): string => t('检测到的设备型号不一致，无法绑定。');// DeviceBindingIncompatibleModel
-const S_ERR_NEEDS_CONFIRM = (): string => t('设备型号一致，需要用户确认。');// DeviceBindingCompatibleNeedsConfirmation
-const S_ERR_UNKNOWN_CONFIRM = (): string => t('无法自动验证设备型号，需要用户确认。');// DeviceBindingUnknownNeedsConfirmation
+const S_ERR_IDENTITY_REQUIRED = (): string => t_key('DeviceBindingIdentityRequired');// DeviceBindingIdentityRequired
+const S_ERR_ALREADY_BOUND = (): string => t_key('DeviceBindingIdentityAlreadyBound');// DeviceBindingIdentityAlreadyBound
+const S_ERR_BOUND_ELSEWHERE = (): string => t_key('DeviceBindingIdentityBoundElsewhere');// DeviceBindingIdentityBoundElsewhere
+const S_ERR_PROFILE_NOT_FOUND = (): string => t_key('DeviceBindingProfileNotFound');// DeviceBindingProfileNotFound
+const S_ERR_INCOMPATIBLE = (): string => t_key('DeviceBindingIncompatibleModel');// DeviceBindingIncompatibleModel
+const S_ERR_NEEDS_CONFIRM = (): string => t_key('DeviceBindingCompatibleNeedsConfirmation');// DeviceBindingCompatibleNeedsConfirmation
+const S_ERR_UNKNOWN_CONFIRM = (): string => t_key('DeviceBindingUnknownNeedsConfirmation');// DeviceBindingUnknownNeedsConfirmation
 
 /**
  * 保存蓝牙绑定失败时的兜底文案。
@@ -251,7 +253,7 @@ const S_ERR_UNKNOWN_CONFIRM = (): string => t('无法自动验证设备型号，
  *   现在蓝牙连接的失败原因是**真的启动失败**，而且原因由 `hid.errorText()` 原样给出
  *   （最常见的是 801 设备不支持 BLE 外设角色），不需要再编一段"平台不支持"的解释。
  */
-const S_BLUETOOTH_SAVE_FAILED = (): string => t('无法保存 Bluetooth 设备绑定。');// DeviceBindingBluetoothSaveFailed
+const S_BLUETOOTH_SAVE_FAILED = (): string => t_key('DeviceBindingBluetoothSaveFailed');// DeviceBindingBluetoothSaveFailed
 /** 下拉框在空列表时的占位项（原版此时 ComboBox 是空的）。 */
 const S_NO_OPTION = (): string => t('（没有可选项）');
 
@@ -1219,14 +1221,13 @@ struct DeviceBindingWindow {
 
         // 平台替换 2：原版是右键菜单，这里改成选中后露出图标，补一句说明。
         Column() {
-          hint_text('选中档案后，右侧两个图标分别是「' + S_RENAME() + '」与「' + S_DELETE() + '」。');
+          hint_text(t_key('DeviceBindingSidebarHint'));
         }
         .width('100%')
         .margin({ top: 8 });
       } else {
         Column() {
-          hint_text('还没有设备档案。连接 iPhone/iPad 后会自动建立，'
-            + '也可以点右上角「' + S_ADD_TOOLTIP() + '」。');
+          hint_text(t_key('DeviceBindingSidebarHint'));
         }
         .width('100%')
         .layoutWeight(1);

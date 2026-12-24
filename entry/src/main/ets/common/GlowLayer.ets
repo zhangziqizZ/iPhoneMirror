@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import {
   GLOW_ENABLED_KEY,
   GLOW_STRENGTH_KEY,

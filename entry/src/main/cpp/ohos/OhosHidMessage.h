@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 #pragma once
 
 #include "iPhoneMirror/CoreApi.h"
+#include "OhosLegacyControlTypes.h"
+#include <string>
 
 #include <cstdint>
 #include <vector>

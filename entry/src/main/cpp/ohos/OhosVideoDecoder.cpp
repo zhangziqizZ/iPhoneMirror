@@ -58,6 +58,21 @@
 // class body can't see names declared later in the same TU, and putting this
 // above the class avoids that footgun）。
 namespace {
+// SDK 兼容（2026-11-12）：OH_NativeBuffer_Config 在部分 SDK 版本才有 size
+// 成员（物理容量，含对齐 padding）。本 SDK 只有 width/height/format/usage/
+// stride，直接写 config.size 会编译失败。用 SFINAE 在编译期探测：有则取，
+// 无则返回 0 —— 调用方把 0 当作「API 不支持」，走原本就写好的
+// 「记录诊断并放行」分支，不删 6.3-3A 的校验逻辑。
+template <typename Config>
+auto native_buffer_capacity(const Config& config, int)
+    -> decltype(static_cast<std::uint64_t>(config.size)) {
+    return static_cast<std::uint64_t>(config.size);
+}
+template <typename Config>
+std::uint64_t native_buffer_capacity(const Config&, long) {
+    return 0;
+}
+
 // 解码链诊断（导出给 UI 看）：下一步能精确定位断点。
 //   pushed_inputs           — 已成功调用 OH_VideoDecoder_PushInputBuffer 的次数
 //   output_callbacks        — OnNewOutputBuffer 被调用的次数
@@ -749,6 +764,11 @@ public:
             timestamp_100ns);
     }
 
+    std::vector<DecodedFrame> take_ready_frames() override {
+        std::scoped_lock lock(mutex_);
+        return take_decoded_locked();
+    }
+
     // 直接用整段 Annex-B（SPS/PPS，含起始码）作为 Codec Config 配置解码器。
 // 关键：从 SPS 里解析真实 width/height 覆盖外面给的提示值 —— 否则 OH_VideoDecoder
 // 收到"配置 1920×1080 / SPS 实际 810×1440"会在硬件解码器上校验失败、静默丢所有帧
@@ -781,9 +801,12 @@ public:
         //   若设备确实仍出 UV 全零，on_chroma_empty_locked 会再次关掉
         //   （有界代价：每个新流至多 kChromaEmptyStreakLimit 帧绿屏）。
         //
-        // ★★ 2026-10-29 回退为 false（与成员默认值一致）：见成员声明处的说明。
-        //   真机零帧回归后先恢复基线能出画面的取值；延迟优化待出帧稳定后再单独评估。
-        low_latency_ = false;
+        // 开启低延迟模式（OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY），对齐上游永远开启的
+        // MF_MT_VIDEO_NO_FRAME_ORDERING，消除硬解按标准多留参考帧做帧重排带来的
+        // 约 233ms 固定滞后。安全性由三重自动回退保证：
+        //   ① 连续 3 帧 UV 全零（绿屏）立即关低延迟重建；② 硬解档 15 帧探针零像素自动关
+        //      低延迟同档重试一次；③ native stride 反推失败自动关低延迟重建。
+        low_latency_ = true;
         low_latency_persistently_disabled_ = false;
         hw_ll_retry_done_ = false;
         {
@@ -1457,7 +1480,7 @@ private:
                     //   撤回低延迟的根因：当年靠 attr.size 反推 stride，布局一换
                     //   就推不出来，UV 拷到 Y 平面尾部 ⇒ 绿屏/颜色全错。现在有
                     //   真值来源，低延迟与"颜色对"不再互斥。
-                    bool stride_from_native = false;
+                     bool stride_from_native = false;
 #if IM_HAVE_OHOS_NATIVE_WINDOW
                     {
                         OH_NativeBuffer* nativeBuffer = OH_AVBuffer_GetNativeBuffer(buffer);
@@ -1474,8 +1497,35 @@ private:
                                 static_cast<std::int64_t>(config.stride);
                             if (native_stride >= static_cast<std::int64_t>(width) &&
                                 native_stride <= static_cast<std::int64_t>(width) * 4) {
-                                stride_bytes = static_cast<std::uint32_t>(native_stride);
-                                stride_from_native = true;
+                                // ★★ 6.3-3A：用 config.size 校验 native stride 读取上界。
+                                //   config.size 是物理容量（含对齐 padding），attr.size
+                                //   是逻辑大小（不含 padding），后者兜不住前者的越界读。
+                                //   公式：Y 平面 stride*height + UV 平面 stride*((h+1)/2)
+                                //   <= config.size；不满足则退回紧致行距。
+                                //   config.size == 0 时保持现状（API 不支持，记录一次诊断）。
+                                const std::uint64_t config_size =
+                                    native_buffer_capacity(config, 0);
+                                if (config_size > 0) {
+                                    const std::uint64_t uv_rows =
+                                        static_cast<std::uint64_t>((height + 1u) / 2u);
+                                    const std::uint64_t needed_bytes =
+                                        static_cast<std::uint64_t>(native_stride) *
+                                            static_cast<std::uint64_t>(height) +
+                                        static_cast<std::uint64_t>(native_stride) * uv_rows;
+                                    if (needed_bytes <= config_size) {
+                                        stride_bytes = static_cast<std::uint32_t>(native_stride);
+                                        stride_from_native = true;
+                                    } else {
+                                        // stride 越界，退回紧致行距（宁可画面错位，不越界）
+                                        logging::write(logging::Level::Warning, "decoder",
+                                            "native stride exceeds buffer capacity, falling back to tight stride");
+                                    }
+                                } else {
+                                    // config.size == 0：API 不支持查询，按原生 stride 放行；
+                                    // 此处像素正常拷贝上屏，不计入 output_too_small（误报丢帧）。
+                                    stride_bytes = static_cast<std::uint32_t>(native_stride);
+                                    stride_from_native = true;
+                                }
                             }
                             OH_NativeBuffer_Unreference(nativeBuffer);
                         }
@@ -1546,7 +1596,7 @@ private:
                                 src_y + static_cast<std::size_t>(row) * stride_bytes, width);
                         }
                         std::uint8_t* dst_uv = dst + luma_bytes;
-                        for (std::uint32_t row = 0; row < height / 2; ++row) {
+                        for (std::uint32_t row = 0; row < (height + 1u) / 2u; ++row) {
                             std::memcpy(dst_uv + static_cast<std::size_t>(row) * width,
                                 src_uv + static_cast<std::size_t>(row) * stride_bytes, width);
                         }
@@ -1696,7 +1746,7 @@ private:
         //   提供方式，而当前 SDK 上它的实际行为未在真机验证过；基线（能稳定出画面）
         //   恒为 false。低延迟是性能优化，先让画面出来；出帧稳定后再单独评估。
         //   注：stride 真值分支、ABBA 解锁等真正的正确性修复不受影响，继续保留。
-        bool low_latency_{false};
+        bool low_latency_{true};
     bool low_latency_persistently_disabled_{false};
     // 硬解档"关低延迟同档重试"只做一次的闸门（防止无限重建），见
     // maybe_switch_strategy_locked；configure_annex_b 时随新流重置。

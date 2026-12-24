@@ -1,10 +1,9 @@
 #include "Transport/UsbMuxClient.h"
+#include "Transport/LibUsb0Transport.h"
 
 #include "Logging.h"
 
-#ifdef _WIN32
 #include <WinSock2.h>
-#endif
 
 #include <array>
 #include <chrono>
@@ -45,33 +44,24 @@ std::uint32_t child_u32(const plist::Value& dictionary, std::string_view key) {
 plist::Value UsbMuxClient::base_message(std::string message_type) const {
     return plist::Value::Dict({
         {"BundleID", plist::Value::String("com.iphonemirror.windows")},
-        {"ClientVersionString", plist::Value::String("iPhoneMirror 1.8.1")},
+        {"ClientVersionString", plist::Value::String("iPhoneMirror 1.8.4-test4")},
         {"MessageType", plist::Value::String(std::move(message_type))},
         {"ProgName", plist::Value::String("iPhoneMirror")},
         {"kLibUSBMuxVersion", plist::Value::Integer(3)},
     });
 }
 
-Socket UsbMuxClient::connect() {
-#ifndef _WIN32
-    if (!unix_socket_path_.empty())
-        return Socket::connect_unix(unix_socket_path_);
-#endif
-    return Socket::connect_loopback(port_);
-}
-
 std::pair<Socket, plist::Value> UsbMuxClient::request_with_socket(const plist::Value& body) {
-    Socket socket = connect();
+    Socket socket = Socket::connect_loopback(port_);
     const std::string xml = plist::to_xml(body);
     // Guard against silent uint32_t wraparound when building the length field.
-    // (Upstream 1.8.5 hardening, platform-neutral.)
     if (xml.size() > 0xFFFFFFFFu - 16) throw std::runtime_error("usbmux packet too large");
     std::vector<std::uint8_t> packet;
     packet.reserve(16 + xml.size());
     append_u32le(packet, static_cast<std::uint32_t>(16 + xml.size()));
     append_u32le(packet, ProtocolVersion);
     append_u32le(packet, PlistMessage);
-    append_u32le(packet, next_tag_++);
+    append_u32le(packet, next_tag_.fetch_add(1, std::memory_order_relaxed));
     packet.insert(packet.end(), xml.begin(), xml.end());
     socket.send_all(packet);
 
@@ -108,6 +98,17 @@ std::vector<MuxDevice> UsbMuxClient::list_devices() {
         if (!device.serial.empty()) devices.push_back(std::move(device));
     }
     return devices;
+}
+
+bool UsbMuxClient::contains_usb_device(
+    std::span<const MuxDevice> devices, std::string_view serial) noexcept {
+    for (const auto& device : devices) {
+        // A saved or live Network row cannot confirm that Apple's USB
+        // management interface recovered after the QuickTime configuration.
+        if (device.connection_type == "USB" &&
+            apple_usb_serial_equal(device.serial, serial)) return true;
+    }
+    return false;
 }
 
 bool UsbMuxClient::has_pair_record(const std::string& udid) {

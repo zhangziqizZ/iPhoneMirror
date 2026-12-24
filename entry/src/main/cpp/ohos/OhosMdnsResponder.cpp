@@ -773,6 +773,27 @@ std::string BuildServiceListText() {
             text += (c >= 32 && c < 127) ? static_cast<char>(c) : '.';
         }
         text += "]";
+        // TXT 键名一览：2026-12-09「iPhone 问了、我们答了、列表还是空」时，
+        // 光看 head= 的前 24 字节根本看不见尾部的 pw/pi/pk 是否存在。
+        // 这里只列 key 名（不列值，pi/pk 太长会挤掉状态行），下一次截图
+        // 一眼就能确认新补的 pw/pi/rhd 有没有真的进到线上应答里。
+        text += " keys=";
+        {
+            std::size_t offset = 0;
+            bool first = true;
+            while (offset < service.txt.size()) {
+                const std::size_t length = service.txt[offset++];
+                if (length == 0 || offset + length > service.txt.size()) break;
+                const std::string entry(
+                    reinterpret_cast<const char *>(service.txt.data() + offset), length);
+                offset += length;
+                const std::size_t equals = entry.find('=');
+                if (equals == std::string::npos) continue;
+                if (!first) text += ",";
+                text += entry.substr(0, equals);
+                first = false;
+            }
+        }
         // 把 TXT 里关键字段打出来：model / deviceid。解码失败 / 字段缺失就安静地
         // 不显示，不污染布局。"txt_size=0 head=" 是空的 ⇒ service.txt 真的没数据，
         // 排查方向是 dnssd_register_* 那侧；若 head 有内容但 model 没出来 ⇒
@@ -942,7 +963,7 @@ bool ContainsAscii(const std::uint8_t *data, std::size_t length,
 // host/端口的 SRV/TXT，mDNS 把它们判成**记录冲突**，于是干脆不显示这台设备 ——
 // 而界面上是"注册正常、宣告成功、已应答 N 次"，假成功得毫无破绽。
 // 本工程真踩过这一坑：诊断用的 mdns_responder_proto.py 被留在后台，与 App
-// 抢同一个 "iPhoneMirror AirPlay"。
+// 抢同一个 "Mirract AirPlay"。
 bool LooksLikeConflictingLocalResponse(const std::uint8_t *packet,
     std::size_t length) {
     if (length < 12) return false;

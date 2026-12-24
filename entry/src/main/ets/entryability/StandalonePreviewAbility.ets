@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // StandalonePreviewAbility.ets —— 独立预览窗口的**专属 UIAbility**
 //
 // ────────────────────────────────────────────────────────────────────────────

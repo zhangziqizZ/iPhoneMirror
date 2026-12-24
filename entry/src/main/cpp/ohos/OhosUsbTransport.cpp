@@ -37,6 +37,8 @@
 #include "OhosAppleProductId.h"
 #include "OhosUsbDdk.h"
 #include "OhosUsbDiagnostics.h"
+#include "OhosUsbFdDevice.h"
+#include "OhosUsbFdTransport.h"
 #include "Transport/AppleUsbIdentityCache.h"
 #include "Transport/AppleUsbSerial.h"
 
@@ -73,6 +75,12 @@ struct OhosDeviceState {
     bool claimed{};
     std::uint8_t quicktime_configuration_value{};
     std::uint8_t normal_configuration_value{NormalConfigurationValue};
+
+    // ── fd/usbfs 后端（DDK claim 失败时降级）──
+    // fd 所有权在 ArkTS 侧（usbManager 的 activePipe），native 只存数值、绝不 close。
+    bool use_fd{false};
+    int fd{-1};
+    std::uint16_t fd_packet_size{512};  // bulk IN 按包长请求，URB 超时会丢已收数据
 };
 
 // context_（libusb_context*）在鸿蒙上承载的对象。
@@ -165,8 +173,14 @@ UsbEndpointSet endpoints_for_interface(
     set.configuration = configuration_value;
     set.interface_number = interface.interfaceDescriptor.bInterfaceNumber;
     set.alternate_setting = interface.interfaceDescriptor.bAlternateSetting;
-    for (std::uint8_t index = 0;
-         index < interface.interfaceDescriptor.bNumEndpoints; ++index) {
+    // ★ endPoint 是 SDK 填的裸指针：计数非 0 而指针为 nullptr 时直接索引就是
+    //   野指针读（见 read_configurations 处的说明）。宁可少收端点也不解引用。
+    if (interface.endPoint == nullptr) return set;
+    constexpr std::uint8_t kMaxEndpoints = 16;  // USB 端点地址为 4 bit
+    const std::uint8_t count =
+        interface.interfaceDescriptor.bNumEndpoints < kMaxEndpoints
+        ? interface.interfaceDescriptor.bNumEndpoints : kMaxEndpoints;
+    for (std::uint8_t index = 0; index < count; ++index) {
         const UsbEndpointDescriptor& endpoint =
             interface.endPoint[index].endpointDescriptor;
         const bool is_bulk = (endpoint.bmAttributes & 0x03U) == 0x02U;
@@ -210,7 +224,8 @@ EnumeratedDescriptors read_configurations(std::uint64_t device_id) {
         UsbDdkConfigDescriptor* config = nullptr;
         const int code = OH_Usb_GetConfigDescriptor(device_id, index, &config);
         if (code != 0 || config == nullptr) {
-            if (config != nullptr) OH_Usb_FreeConfigDescriptor(config);
+            // 失败时出参不可信，刻意不 free（见 OhosEnvironmentProbe.cpp
+            // try_read_config 的说明），避免野指针释放。
             last_error = code;
             ++consecutive_failures;
             // 开头连着两次失败（index 0 与 1）才算"读不到"；之后的单次失败就是
@@ -222,10 +237,33 @@ EnumeratedDescriptors read_configurations(std::uint64_t device_id) {
         ++summary.configuration_count;
         const std::uint8_t value = config->configDescriptor.bConfigurationValue;
         summary.highest_configuration_value = std::max(summary.highest_configuration_value, value);
+        // ★ 下面两层都是 SDK 填进来的**裸指针**（interface / altsetting，再往下
+        //   还有 endPoint）。描述符畸形、或 NDK 头文件与系统 libusb_ndk.z.so
+        //   布局有差异时，计数可能非 0 而指针为 nullptr —— 直接索引就是野指针读。
+        //   这段代码只在「插线后首次枚举到 Apple 设备」才执行：ACL 未放行时
+        //   OH_Usb_Init 返回 201 直接短路，它此前在真机上从未被走过。
+        //   宁可少收几个接口，也不解引用不可信指针；异常留一条诊断。
+        if (config->interface == nullptr ||
+            config->configDescriptor.bNumInterfaces == 0) {
+            logging::write(logging::Level::Warning, "usb", std::format(
+                "ohos config descriptor device_id={:016X} interface 数组缺失，跳过该配置",
+                device_id));
+            OH_Usb_FreeConfigDescriptor(config);
+            continue;
+        }
+        constexpr std::uint8_t kMaxInterfaces = 32;
+        const std::uint8_t interface_count =
+            config->configDescriptor.bNumInterfaces < kMaxInterfaces
+            ? config->configDescriptor.bNumInterfaces : kMaxInterfaces;
         for (std::uint8_t interface_index = 0;
-             interface_index < config->configDescriptor.bNumInterfaces; ++interface_index) {
+             interface_index < interface_count; ++interface_index) {
             const UsbDdkInterface& interface = config->interface[interface_index];
-            for (std::uint8_t alt = 0; alt < interface.numAltsetting; ++alt) {
+            if (interface.altsetting == nullptr) continue;
+            constexpr std::uint8_t kMaxAltsettings = 32;
+            const std::uint8_t alt_count =
+                interface.numAltsetting < kMaxAltsettings
+                ? interface.numAltsetting : kMaxAltsettings;
+            for (std::uint8_t alt = 0; alt < alt_count; ++alt) {
                 const UsbDdkInterfaceDescriptor& descriptor =
                     interface.altsetting[alt];
                 if (descriptor.interfaceDescriptor.bInterfaceClass !=
@@ -424,18 +462,35 @@ bool wait_for_quicktime_configuration(const AppleUsbIdentity& identity) {
                 // 描述符有了但当前配置不是它：选一次。返回值可能一次不生效
                 // （设备刚重枚举完），下一轮 poll 再确认，所以不因单次失败提前返回。
                 const std::uint64_t device_id = device_id_of(*device);
+                const std::uint8_t target_config =
+                    device->quicktime_endpoints.configuration;
                 if (device_id != 0) {
                     std::uint64_t handle = 0;
                     if (OH_Usb_ClaimInterface(device_id, 0, &handle) == 0) {
-                        const int result = set_configuration(handle,
-                            device->quicktime_endpoints.configuration);
+                        const int result = set_configuration(handle, target_config);
                         OH_Usb_ReleaseInterface(handle);
                         logging::write(std::format(
                             "ohos_quicktime_select_configuration request={} active_known={} "
                             "active={} result={}",
-                            device->quicktime_endpoints.configuration,
+                            target_config,
                             device->active_configuration_known,
                             device->active_configuration, result));
+                    } else {
+                        // ★ fd 兜底（2026-11-09）★
+                        // SET_CONFIGURATION 是标准 device 请求，内核免认领接口，
+                        // 不需要 OH_Usb_ClaimInterface（真机恒定返回 27400002）。
+                        // 0x52 会让设备重连、旧 fd 失效，所以每轮都重新探活：
+                        // ArkTS 心跳重开通道并重新登记 fd 后自然会成功。
+                        const int usb_fd = iPhoneMirror::ohos_known_device::get_usb_fd();
+                        if (usb_fd >= 0) {
+                            iPhoneMirror::ohos::OhosUsbFdTransport fd_transport(usb_fd);
+                            if (iPhoneMirror::ohos::probe_usb_fd_alive(fd_transport)) {
+                                (void)fd_transport.set_configuration(target_config, 1000);
+                                ohos_usb_diag::note(std::format(
+                                    "fd 兜底 SET_CONFIGURATION({}) 已发（DDK claim 失败）",
+                                    target_config));
+                            }
+                        }
                     }
                 }
             }
@@ -522,7 +577,11 @@ std::vector<AppleUsbDevice> QtUsbContext::enumerate() const {
     std::vector<AppleUsbDevice> devices;
 #if IM_OHOS_USB_DDK_AVAILABLE
     auto* state = reinterpret_cast<OhosContextState*>(context_);
-    if (state == nullptr || !state->session.ok()) return devices;
+    if (state == nullptr || !state->session.ok()) {
+        iPhoneMirror::ohos_usb_diag::note(
+            "DDK 枚举：会话无效（session.ok()=false），直接返回空列表");
+        return devices;
+    }
 
     // ★ deviceIds **必须由调用方先申请**，OH_Usb_GetDevices 只负责往这块内存里填。
     //
@@ -543,10 +602,14 @@ std::vector<AppleUsbDevice> QtUsbContext::enumerate() const {
     Usb_DeviceArray array{};
     array.deviceIds = device_ids;
     array.num = MAX_USB_DEVICE_NUM;   // 容量；返回时被改写成实际设备数
-    if (OH_Usb_GetDevices(&array) != 0) return devices;
+    if (OH_Usb_GetDevices(&array) != 0) {
+        iPhoneMirror::ohos_usb_diag::note("DDK 枚举：OH_Usb_GetDevices 失败，返回空列表");
+        return devices;
+    }
 
     const std::uint32_t device_count =
         array.num < MAX_USB_DEVICE_NUM ? array.num : MAX_USB_DEVICE_NUM;
+    std::uint64_t first_apple_device_id = 0;
     for (std::uint32_t index = 0; index < device_count; ++index) {
         const std::uint64_t device_id = array.deviceIds[index];
         UsbDeviceDescriptor descriptor{};
@@ -607,15 +670,59 @@ std::vector<AppleUsbDevice> QtUsbContext::enumerate() const {
             OH_Usb_ReleaseInterface(probe_handle);
         } else {
             device.can_open = false;
+            iPhoneMirror::ohos_usb_diag::note(std::format(
+                "DDK 枚举：OH_Usb_ClaimInterface 失败 device_id={:016X}，序列号读不到",
+                device_id));
         }
+        if (devices.empty()) first_apple_device_id = device_id;
         devices.push_back(std::move(device));
     }
+
+    // ★ 统一设备身份（2026-11-09）★
+    // DDK 只负责采集侧信息：把 deviceId / QuickTime 配置回填注册表，UDID 永远
+    // 以 fd 通道为准。仅单台 Apple 设备时回填，避免多设备错配。
+    if (devices.size() == 1) {
+        iPhoneMirror::ohos_known_device::set_ddk(
+            first_apple_device_id, devices[0].quicktime_configuration);
+        // 仅当 DDK 没读到 serial 时用注册表 UDID 兜底：填成 UDID 后，采集的
+        // select_apple_usb_device 能按 serial 精确匹配（优先于 topology 回退）。
+        // 换设备时 set_udid 已清空派生状态，不会把旧 UDID 串到新设备。
+        if (devices[0].serial.empty()) {
+            const std::string fallback = iPhoneMirror::ohos_known_device::get_udid();
+            if (!fallback.empty()) {
+                devices[0].serial = fallback;
+                iPhoneMirror::ohos_usb_diag::note(std::format(
+                    "DDK 枚举：序列号由 fd 通道 UDID 兜底（{}）", fallback));
+            } else {
+                iPhoneMirror::ohos_usb_diag::note(
+                    "DDK 枚举：序列号为空且注册表无 UDID，设备列表仅剩 fd 基准记录");
+            }
+        }
+    }
+    // ★ can_open 语义对齐上游 Core（2026-11-09 真机）★
+    // QtUsbTransport.cpp:287 与 LibUsb0Transport.cpp:399 都是
+    //   can_open = !serial.empty()
+    // —— 它表示「设备身份可读、可打开」，不是「本次 probe 能 claim 接口」。
+    // 本移植此前把它绑到 OH_Usb_ClaimInterface 的成败（见上方 else 分支），
+    // 驱动扩展绑定或 fd 通道占用接口时 claim 失败，于是即便已经用注册表 UDID
+    // 补好了 serial，CaptureSession::start() 的 preflight
+    //（Core/src/Capture/CaptureSession.cpp:914）仍判 target_not_openable，
+    // 抛出「libusb sees the iPhone but cannot open it」。这里改回上游语义；
+    // claim 失败的事实仍留在上面的原生诊断里，没有丢信息。
+    for (auto& item : devices) {
+        item.can_open = !item.serial.empty();
+    }
+    const auto with_serial = std::count_if(devices.begin(), devices.end(),
+        [](const AppleUsbDevice& item) { return !item.serial.empty(); });
+    iPhoneMirror::ohos_usb_diag::note(std::format(
+        "DDK 枚举结果：Apple 设备 {} 台，序列号有效 {} 台", devices.size(), with_serial));
 #endif
     return devices;
 }
 
 std::optional<AppleUsbDevice> QtUsbContext::find_apple_device(
-    const AppleUsbIdentity& identity, bool require_quicktime) const {
+    const AppleUsbIdentity& identity, bool require_quicktime, std::stop_token stop) const {
+    (void)stop;
     const auto devices = enumerate();
     const auto selection = select_apple_usb_device(devices, identity, require_quicktime);
     if (!selection.index || selection.ambiguous) return std::nullopt;
@@ -661,37 +768,78 @@ bool QtUsbConnection::enable_quicktime_configuration(QtUsbContext& context,
     const std::string& serial) {
     AppleUsbIdentity identity;
     identity.serial = serial;
-    return enable_quicktime_configuration(context, identity);
+    return enable_quicktime_configuration(context, identity, {}).acknowledged;
 }
 
-bool QtUsbConnection::enable_quicktime_configuration(QtUsbContext& context,
-    const AppleUsbIdentity& identity) {
+QtUsbActivation QtUsbConnection::enable_quicktime_configuration(QtUsbContext& context,
+    const AppleUsbIdentity& identity, std::stop_token stop) {
+    (void)stop;
 #if IM_OHOS_USB_DDK_AVAILABLE
     const auto device = context.find_apple_device(identity, false);
     if (!device) {
         ohos_usb_diag::note("启用采集配置失败：按身份找不到设备（可能已断开）");
-        return false;
+        return QtUsbActivation{};
     }
     if (!device->can_open) {
         ohos_usb_diag::note("启用采集配置失败：设备看得见但认领接口 0 失败");
-        return false;
+        return QtUsbActivation{};
     }
-    if (device->quicktime_configuration) return true; // 已在采集配置上
+    if (device->quicktime_configuration) { QtUsbActivation a; a.acknowledged = true; a.already_active = device && device->quicktime_active(); if (device) a.verified_topology = device->topology_id; return a; } // 已在采集配置上
 
     const std::uint64_t device_id = device_id_of(*device);
     if (device_id == 0) {
         ohos_usb_diag::note("启用采集配置失败：无法从拓扑串还原 deviceId");
-        return false;
+        return QtUsbActivation{};
     }
 
     std::uint64_t interface_handle = 0;
     if (OH_Usb_ClaimInterface(device_id, 0, &interface_handle) != 0) {
-        // 认不到接口 0 就发不出这条请求。常见原因是接口已被别的进程占住，
-        // 这里必须把话说清楚，否则上层只会看到"设备没暴露 QuickTime 接口"。
+        // 真机上 OH_Usb_ClaimInterface 恒定返回 27400002
+        //（USB_DDK_INVALID_OPERATION），DDK 这条路走不通；必须把话说清楚，
+        // 否则上层只会看到"设备没暴露 QuickTime 接口"。
         logging::write(logging::Level::Warning, "usb", std::format(
             "ohos_quicktime_enable_claim_failed device_id={:016X}", device_id));
-        ohos_usb_diag::note("启用采集配置失败：认领接口 0 被拒（可能被其他进程占用）");
-        return false;
+        ohos_usb_diag::note(std::format(
+            "启用采集配置：DDK 认领接口 0 失败 device_id={:016X}，改用 fd 通道", device_id));
+
+        // ★ fd 通道兜底（2026-11-09）★
+        // 同批真机日志已证明 fd/usbfs 全链路可用：读 UDID、usbmux 握手、
+        // lockdownd GetValue(ProductVersion) 读对 iOS 版本、Pair 成功。
+        // 0x52 是 device-recipient 厂商请求，内核免认领接口，不走 DDK claim。
+        const int usb_fd = iPhoneMirror::ohos_known_device::get_usb_fd();
+        if (usb_fd >= 0) {
+            iPhoneMirror::ohos::OhosUsbFdTransport fd_transport(usb_fd);
+            if (!iPhoneMirror::ohos::probe_usb_fd_alive(fd_transport)) {
+                ohos_usb_diag::note(
+                    "fd 通道 0x52 跳过：登记的 usbfs fd 已失效（设备重枚举），需重开通道");
+            } else {
+                // 发之前先扫一次，把「当前有没有 0x2A」这个基线记下来。
+                std::vector<iPhoneMirror::ohos::OhosUsbFdQuickTimeInfo> before;
+                std::string scan_report;
+                iPhoneMirror::ohos::discover_usb_fd_quicktime(
+                    fd_transport, before, scan_report);
+                ohos_usb_diag::note("fd 通道 0x52 之前：" + scan_report);
+
+                std::string send_report;
+                if (iPhoneMirror::ohos::send_usb_fd_quicktime_enable(
+                        fd_transport, send_report)) {
+                    ohos_usb_diag::note(send_report);
+                    // 0x52 会让设备断开重连，旧 fd 立刻失效，此处不再用它读描述符。
+                    // 交给 wait_for_quicktime_configuration 的 8 秒枚举轮询判定
+                    // 新配置是否出现（读配置描述符不依赖 claim）。
+                    ohos_usb_diag::note(
+                        "fd 通道 0x52 已发出；设备重连后旧 fd 失效，"
+                        "由后续枚举确认 QuickTime(0x2A) 配置是否出现");
+                    { QtUsbActivation a; a.acknowledged = static_cast<bool>(wait_for_quicktime_configuration(identity)); return a; }
+                }
+                ohos_usb_diag::note("fd 通道 0x52 未发出：" + send_report);
+            }
+        } else {
+            ohos_usb_diag::note(
+                "fd 通道 0x52 跳过：设备注册表未登记 usbfs fd（pairViaUsbFd 尚未跑过）");
+        }
+        ohos_usb_diag::note("启用采集配置失败：DDK 认领接口 0 被拒且 fd 兜底未成功");
+        return QtUsbActivation{};
     }
     const int result = send_vendor_device_request(interface_handle,
         AppleConfigurationVendorRequest, 0, AppleConfigurationEnableIndex);
@@ -706,12 +854,12 @@ bool QtUsbConnection::enable_quicktime_configuration(QtUsbContext& context,
 
     // 设备现在该以新的 deviceId 出现，并且只有这时描述符里才带 0x2A 接口。
     // 把它等出来并保证该配置是当前配置（细节见 wait_for_quicktime_configuration）。
-    return wait_for_quicktime_configuration(identity);
+    { QtUsbActivation a; a.acknowledged = static_cast<bool>(wait_for_quicktime_configuration(identity)); return a; }
 #else
     (void)context;
     (void)identity;
     ohos_usb_diag::note("本 SDK 未提供 USB DDK，有线采集不可用");
-    return false;
+    return QtUsbActivation{};
 #endif
 }
 
@@ -724,13 +872,28 @@ bool QtUsbConnection::disable_quicktime_configuration(QtUsbContext& context,
     if (device_id == 0) return false;
 
     std::uint64_t interface_handle = 0;
-    if (OH_Usb_ClaimInterface(device_id, 0, &interface_handle) != 0) return false;
-    // 与启用同一条请求、只是 wIndex=0：让 iOS 把 Valeria 配置丢回去。
-    const int result = send_vendor_device_request(interface_handle,
-        AppleConfigurationVendorRequest, 0, AppleConfigurationDisableIndex);
-    OH_Usb_ReleaseInterface(interface_handle);
-    // 同样：断开导致的失败不等于被拒绝，由重枚举判定。
-    return result == 0;
+    if (OH_Usb_ClaimInterface(device_id, 0, &interface_handle) == 0) {
+        // 与启用同一条请求、只是 wIndex=0：让 iOS 把 Valeria 配置丢回去。
+        const int result = send_vendor_device_request(interface_handle,
+            AppleConfigurationVendorRequest, 0, AppleConfigurationDisableIndex);
+        OH_Usb_ReleaseInterface(interface_handle);
+        // 同样：断开导致的失败不等于被拒绝，由重枚举判定。
+        return result == 0;
+    }
+    // ★ fd 兜底 ★：DDK claim 恒定失败时改用 usbfs 控制写发 0x52(wIndex=0)。
+    // 这是 Core 的 restore_usb_configuration 路径，不补就会让设备一直停在
+    // 采集配置，后续 AFC / 文件传输看不到设备。
+    const int usb_fd = iPhoneMirror::ohos_known_device::get_usb_fd();
+    if (usb_fd >= 0) {
+        iPhoneMirror::ohos::OhosUsbFdTransport transport(usb_fd);
+        if (iPhoneMirror::ohos::probe_usb_fd_alive(transport)) {
+            (void)transport.control_write(0x40, AppleConfigurationVendorRequest,
+                0, AppleConfigurationDisableIndex, nullptr, 0, DefaultTimeoutMs);
+            ohos_usb_diag::note("fd 兜底已发 0x52(wIndex=0) 退回普通配置");
+            return true;   // 重枚举才是权威判定
+        }
+    }
+    return false;
 #else
     (void)context;
     (void)identity;
@@ -746,7 +909,8 @@ QtUsbConnection QtUsbConnection::open_quicktime(QtUsbContext& context,
 }
 
 QtUsbConnection QtUsbConnection::open_quicktime(QtUsbContext& context,
-    const AppleUsbIdentity& identity, bool allow_conventional_fallback) {
+    const AppleUsbIdentity& identity, bool allow_conventional_fallback, std::stop_token stop) {
+    (void)stop;
     QtUsbConnection connection;
 #if IM_OHOS_USB_DDK_AVAILABLE
     auto device = context.find_apple_device(identity, true);
@@ -773,6 +937,45 @@ QtUsbConnection QtUsbConnection::open_quicktime(QtUsbContext& context,
     const std::uint8_t interface_index =
         device->quicktime_configuration ? device->quicktime_endpoints.interface_number : 0;
     if (OH_Usb_ClaimInterface(device_id, interface_index, &state->interface_handle) != 0) {
+        // ★ fd/usbfs 后端降级（2026-11-09）★
+        // 真机上 OH_Usb_ClaimInterface 恒定返回 27400002，而 fd 通道已证明
+        // 全链路可用。端点信息由 enable_quicktime_configuration 的 0x52 +
+        // wait_for_quicktime_configuration 的 DDK 枚举填进 device，这里直接用。
+        const int usb_fd = iPhoneMirror::ohos_known_device::get_usb_fd();
+        if (usb_fd >= 0) {
+            iPhoneMirror::ohos::OhosUsbFdTransport fd_transport(usb_fd);
+            if (iPhoneMirror::ohos::probe_usb_fd_alive(fd_transport)) {
+                connection.endpoints_ = device->quicktime_configuration
+                    ? device->quicktime_endpoints
+                    : conventional_quicktime_endpoints(identity);
+                const std::uint8_t alternate = connection.endpoints_.alternate_setting;
+                if (alternate != 0) {
+                    (void)fd_transport.set_interface(
+                        connection.endpoints_.interface_number, alternate);
+                }
+                (void)fd_transport.clear_halt(connection.endpoints_.bulk_in);
+                (void)fd_transport.clear_halt(connection.endpoints_.bulk_out);
+
+                state->use_fd = true;
+                state->fd = usb_fd;
+                state->fd_packet_size =
+                    connection.endpoints_.bulk_in_packet_size > 0
+                        ? connection.endpoints_.bulk_in_packet_size : 512;
+                connection.handle_ = handle_of(state);
+                connection.claimed_ = false;   // 没认领 DDK 接口，close 不 release
+                connection.remember_active_identity(identity);
+                ohos_usb_diag::note(std::format(
+                    "采集端点已切 fd/usbfs 后端（接口={} alt={} in=0x{:02x} "
+                    "out=0x{:02x} 包长={}）",
+                    connection.endpoints_.interface_number, alternate,
+                    connection.endpoints_.bulk_in, connection.endpoints_.bulk_out,
+                    state->fd_packet_size));
+                return connection;
+            }
+            ohos_usb_diag::note("采集 fd 降级跳过：登记的 usbfs fd 已失效，需重开通道");
+        } else {
+            ohos_usb_diag::note("采集 fd 降级跳过：设备注册表未登记 usbfs fd");
+        }
         delete state;
         throw UsbError("open_quicktime/claim_quicktime_interface", -5);
     }
@@ -818,8 +1021,27 @@ QtUsbConnection QtUsbConnection::open_quicktime(QtUsbContext& context,
 std::size_t QtUsbConnection::read(std::span<std::uint8_t> destination, unsigned timeout_ms) {
 #if IM_OHOS_USB_DDK_AVAILABLE
     auto* state = state_of(handle_);
-    if (state == nullptr || state->transfer_map == nullptr) return 0;
+    if (state == nullptr) return 0;
     if (endpoints_.bulk_in == 0) return 0;
+
+    // ── fd/usbfs 后端 ──
+    // 按 IN 端点包长请求（一次一包）：URB 超时会 kill 并丢弃已收的部分数据，
+    // 沿用 DDK 的 1 MiB 语义会白等超时且一无所获。
+    if (state->use_fd) {
+        iPhoneMirror::ohos::OhosUsbFdTransport transport(state->fd);
+        if (!transport.valid()) return 0;
+        const std::size_t request = std::min<std::size_t>({
+            destination.size(),
+            static_cast<std::size_t>(state->fd_packet_size),
+            static_cast<std::size_t>(65536)});
+        if (request == 0) return 0;
+        const int received = transport.bulk_read(endpoints_.bulk_in,
+            destination.data(), request,
+            timeout_ms == 0 ? DefaultTimeoutMs : timeout_ms);
+        return received > 0 ? static_cast<std::size_t>(received) : 0;
+    }
+
+    if (state->transfer_map == nullptr) return 0;
     auto* map = static_cast<UsbDeviceMemMap*>(state->transfer_map);
 
     // UsbDeviceMemMap 的三个长度字段语义（见 usb_ddk_types.h）：
@@ -855,7 +1077,37 @@ std::size_t QtUsbConnection::read(std::span<std::uint8_t> destination, unsigned 
 void QtUsbConnection::write(std::span<const std::uint8_t> source, unsigned timeout_ms) {
 #if IM_OHOS_USB_DDK_AVAILABLE
     auto* state = state_of(handle_);
-    if (state == nullptr || state->transfer_map == nullptr) {
+    if (state == nullptr) {
+        throw UsbError("write/no_state", -7);
+    }
+
+    // ── fd/usbfs 后端 ──：短写检测 + 整数倍包长补 ZLP（照 OhosUsbMux::write_bulk）
+    if (state->use_fd) {
+        iPhoneMirror::ohos::OhosUsbFdTransport transport(state->fd);
+        if (!transport.valid()) {
+            throw UsbError("write/fd_invalid", -9);
+        }
+        const unsigned timeout = timeout_ms == 0 ? DefaultTimeoutMs : timeout_ms;
+        if (!source.empty()) {
+            const int written = transport.bulk_write(endpoints_.bulk_out,
+                source.data(), source.size(), timeout);
+            if (written < 0 ||
+                static_cast<std::size_t>(written) != source.size()) {
+                ohos_usb_diag::note(std::format(
+                    "采集 fd 短写：请求 {} 字节，实发 {}", source.size(), written));
+                throw UsbError("write/fd_short_or_failed", -10);
+            }
+            const std::size_t packet = endpoints_.bulk_out_packet_size > 0
+                ? endpoints_.bulk_out_packet_size
+                : static_cast<std::size_t>(state->fd_packet_size);
+            if (packet > 0 && source.size() % packet == 0) {
+                (void)transport.bulk_write(endpoints_.bulk_out, nullptr, 0, timeout);
+            }
+        }
+        return;
+    }
+
+    if (state->transfer_map == nullptr) {
         throw UsbError("write/no_transfer_buffer", -7);
     }
     if (source.size() > state->transfer_size) {
@@ -888,6 +1140,14 @@ void QtUsbConnection::clear_halt() {
     auto* state = state_of(handle_);
     if (state == nullptr) return;
     if (endpoints_.bulk_in == 0 || endpoints_.bulk_out == 0) return;
+    if (state->use_fd) {
+        iPhoneMirror::ohos::OhosUsbFdTransport transport(state->fd);
+        if (transport.valid()) {
+            (void)transport.clear_halt(endpoints_.bulk_in);
+            (void)transport.clear_halt(endpoints_.bulk_out);
+        }
+        return;
+    }
     // 上游把这个动作算作"开始流之前唯一的一串控制流量"（见
     // Core/src/Transport/LinuxUsbConfiguration.h 的 clear_halt 注释）：它不只是
     // 清停顿，还把两端的 DATA toggle 同时归到 DATA0 —— 而主机读不到设备的 toggle，
@@ -905,6 +1165,18 @@ void QtUsbConnection::recover_handshake() {
 #if IM_OHOS_USB_DDK_AVAILABLE
     auto* state = state_of(handle_);
     if (state == nullptr) return;
+    if (state->use_fd) {
+        iPhoneMirror::ohos::OhosUsbFdTransport transport(state->fd);
+        if (transport.valid()) {
+            const int result = transport.control_write(0x40,
+                AppleHandshakeKickRequest, AppleHandshakeKickMagic,
+                AppleHandshakeKickMagic, nullptr, 0, DefaultTimeoutMs);
+            ohos_usb_diag::note(std::format(
+                "fd 握手踢动(0x40/0x40, 0x6400) result={} errno={}",
+                result, transport.last_error()));
+        }
+        return;   // 断开导致的负值不等于被拒，不抛
+    }
     // 上游 recover_handshake() 是参照客户端在"刚激活的端点迟迟不说话"时补的一脚
     // （Core/src/Transport/QtUsbTransport.cpp:489，QtUsbConnection::recover_handshake）。
     //
@@ -927,6 +1199,17 @@ bool QtUsbConnection::request_normal_configuration() {
 #if IM_OHOS_USB_DDK_AVAILABLE
     auto* state = state_of(handle_);
     if (state == nullptr) return false;
+    if (state->use_fd) {
+        iPhoneMirror::ohos::OhosUsbFdTransport transport(state->fd);
+        if (!transport.valid()) return false;
+        const int result = transport.control_write(0x40,
+            AppleConfigurationVendorRequest, 0, AppleConfigurationDisableIndex,
+            nullptr, 0, DefaultTimeoutMs);
+        ohos_usb_diag::note(std::format(
+            "fd 请求退回普通配置(0x52 wIndex=0) result={} errno={}（重枚举才是权威）",
+            result, transport.last_error()));
+        return true;
+    }
     // 采集结束时把设备退回普通配置——否则依赖普通配置的通道（文件传输之类）
     // 会一直看不到设备。用的是同一条厂商请求的 wIndex=0 那一侧。
     //
@@ -958,13 +1241,18 @@ void QtUsbConnection::close() noexcept {
 #if IM_OHOS_USB_DDK_AVAILABLE
     auto* state = state_of(handle_);
     if (state != nullptr) {
-        if (state->transfer_map != nullptr) {
-            OH_Usb_DestroyDeviceMemMap(static_cast<UsbDeviceMemMap*>(state->transfer_map));
-            state->transfer_map = nullptr;
-        }
-        if (state->claimed) {
-            OH_Usb_ReleaseInterface(state->interface_handle);
-            state->claimed = false;
+        if (state->use_fd) {
+            // fd 所有权在 ArkTS，native 绝不 close；也不销毁 DDK memmap / release。
+            ohos_usb_diag::note("采集会话关闭：fd/usbfs 后端，fd 保持打开供复用");
+        } else {
+            if (state->transfer_map != nullptr) {
+                OH_Usb_DestroyDeviceMemMap(static_cast<UsbDeviceMemMap*>(state->transfer_map));
+                state->transfer_map = nullptr;
+            }
+            if (state->claimed) {
+                OH_Usb_ReleaseInterface(state->interface_handle);
+                state->claimed = false;
+            }
         }
         delete state;
     }
@@ -1023,7 +1311,19 @@ const char *im_usb_diagnostics(void) {
     static std::string buffer;
     try {
         std::scoped_lock lock(buffer_mutex);
-        buffer = iPhoneMirror::ohos_usb_diag::tail();
+        // 注册表摘要放最前面：界面「原生：」第一段就能看到设备身份来源与
+        // 配对状态，不必在几十条流水账里翻。
+        buffer = iPhoneMirror::ohos_known_device::summary();
+        const std::string tail = iPhoneMirror::ohos_usb_diag::tail();
+        if (!tail.empty()) {
+            if (!buffer.empty()) buffer += '\n';
+            buffer += tail;
+        }
+        // USB string descriptor 与各处 note 可能夹带嵌入的 NUL。JsUsbDiagnostics
+        // 用 napi_create_string_utf8(..., NAPI_AUTO_LENGTH)（即 strlen）建串，
+        // 任何一个 NUL 都会把后面的诊断整段吞掉 —— 真机「身份：」只剩
+        // 「设备注册表：UDID=…」，来源/已信任/DDK可见 全看不见，就栽在这里。
+        buffer.erase(std::remove(buffer.begin(), buffer.end(), '\0'), buffer.end());
         return buffer.c_str();
     } catch (...) {
         return "";

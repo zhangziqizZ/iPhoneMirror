@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // StandalonePreviewWindow.ets —— 独立预览窗口
 //
 // 逐项对照上游 src/App/Windows/NativePreviewWindow.cs（1349 行）
@@ -116,7 +118,7 @@ import {
 import { CORNER_RECTANGULAR, DeviceCornerProfile } from '../../common/DeviceCornerProfile';
 import { ReverseControlInput } from '../../common/ReverseControlInput';
 import { BluetoothHidPeripheral } from '../../common/BluetoothHidPeripheral';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 import { INDEPENDENT_OPACITY_KEY, INDEPENDENT_OPAQUE_ON_HOVER_KEY } from '../../common/AppPreferences';
 import { open_keyboard_mapping } from './KeyboardMappingWindow';
 
@@ -793,7 +795,7 @@ struct StandalonePreviewWindow {
             this.toggle_reverse_control();
           });
         // 键盘映射：复用 P2-2 的键盘映射管理器（把电脑键映射成 iPhone 屏幕触摸动作）。
-        this.text_button(t('键盘映射'), 104, (): void => {
+        this.text_button(t_key('MappingTitle'), 104, (): void => {
           try {
             const ctx: common.Context | undefined = this.getUIContext().getHostContext();
             if (ctx !== undefined && ctx !== null) {

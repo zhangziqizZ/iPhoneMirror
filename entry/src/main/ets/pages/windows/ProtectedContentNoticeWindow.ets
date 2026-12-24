@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // ProtectedContentNoticeWindow.ets —— 子窗口 5/20：受保护内容（DRM）提示
 //
 // 逐项对照上游 src/App/Windows/ProtectedContentNoticeWindow.xaml（99 行）
@@ -78,7 +80,7 @@ import {
 import {
   WindowServices, ProtectedContentPresentation, ProtectedContentHandle, ProtectedContentRequest,
 } from '../../common/WindowServices';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_protected_notice';
 const DOMAIN: number = 0x0100;
@@ -96,15 +98,15 @@ const ICON_DISC_CORNER: number = 15;
 const ICON_SIZE: number = 17;
 
 /** Strings （键名与取值逐条标注）。 */
-const S_TITLE = (): string => t('请确认当前视频投放是否正常？');               // CaptureVideoProtectedNoticeTitle
-const S_VIDEO = (): string => t('检测到当前视频画面持续为黑屏');// CaptureVideoProtectedNoticeVideo
+const S_TITLE = (): string => t_key('CaptureVideoProtectedNoticeTitle');               // CaptureVideoProtectedNoticeTitle
+const S_VIDEO = (): string => t_key('CaptureVideoProtectedNoticeVideo');// CaptureVideoProtectedNoticeVideo
 const S_PROTECTION: string =
   '这可能与 DRM / FairPlay 或其他内容保护机制有关';                    // CaptureVideoProtectedNoticeProtection
-const S_HINT = (): string => t('画面恢复后自动关闭');// CaptureVideoProtectedNoticeHint
-const S_AUDIO_ACTIVE = (): string => t('有音频');// CaptureVideoProtectedAudioBadgeActive
-const S_AUDIO_UNAVAILABLE = (): string => t('无音频');// CaptureVideoProtectedAudioBadgeUnavailable
+const S_HINT = (): string => t_key('CaptureVideoProtectedNoticeHint');// CaptureVideoProtectedNoticeHint
+const S_AUDIO_ACTIVE = (): string => t_key('CaptureVideoProtectedAudioBadgeActive');// CaptureVideoProtectedAudioBadgeActive
+const S_AUDIO_UNAVAILABLE = (): string => t_key('CaptureVideoProtectedAudioBadgeUnavailable');// CaptureVideoProtectedAudioBadgeUnavailable
 const S_CLOSE = (): string => t('关闭');// Close
-const S_PREVIEW_DEVICE = (): string => t('预览设备');// DeveloperPreviewDeviceName
+const S_PREVIEW_DEVICE = (): string => t_key('DeveloperPreviewDeviceName');// DeveloperPreviewDeviceName
 
 /**
  * 原版 internal static void Show(Window owner, string deviceUdid, ProtectedContentPresentation)。

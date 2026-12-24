@@ -115,4 +115,32 @@ struct OhosUsbFdMuxInfo {
     unsigned interface_number, std::uint8_t bulk_in_endpoint,
     std::string& report);
 
+// ─────────────── QuickTime(0x2A) 采集接口：fd 通道侧 ───────────────
+//
+// 为什么单独一套：collect_mux_candidates 用的是 usbmuxd 的 **OR** 口径
+//（class 0xFF || subclass 0xFE || protocol 2），会把 PTP / usbmux 接口也算成
+// 候选。采集必须**精确匹配** class 0xFF + subclass 0x2A，否则拿到的端点是错的。
+// 这些接口只在设备收到厂商 0x52(wIndex=2) 切到采集配置后才出现。
+struct OhosUsbFdQuickTimeInfo {
+    std::uint8_t config_value{0};        // bConfigurationValue（不是索引）
+    std::uint8_t interface_number{0};
+    std::uint8_t alternate_setting{0};   // Apple 把采集端点放在 alt 1
+    std::uint8_t bulk_in{0};             // 完整端点地址（含 0x80）
+    std::uint8_t bulk_out{0};
+    std::uint16_t bulk_in_packet_size{0};
+    std::uint16_t bulk_out_packet_size{0};
+};
+
+// 逐份读配置描述符（最多 8 份），收集所有 0x2A 接口的 bulk 端点。
+// report 写人可读摘要，供开发者详细信息浮层；没找到返回 false。
+[[nodiscard]] bool discover_usb_fd_quicktime(OhosUsbFdTransport& transport,
+    std::vector<OhosUsbFdQuickTimeInfo>& out, std::string& report);
+
+// 发厂商 0x40/0x52(wIndex=2) 切采集配置。**不看 ioctl 返回值判定成败**：
+// 设备会立即断开重连，控制写返回负值 / ENODEV 都是正常现象；权威判定是
+// 重枚举后 discover_usb_fd_quicktime 能否扫到 0x2A 配置。
+// 返回 true 只表示「请求确实发出去了」，report 写实际返回码与 errno。
+[[nodiscard]] bool send_usb_fd_quicktime_enable(OhosUsbFdTransport& transport,
+    std::string& report);
+
 } // namespace iPhoneMirror::ohos

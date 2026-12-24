@@ -105,6 +105,13 @@ void start_pairing_in_background(std::uint64_t deviceId,
 // 见到一台还没发起过配对的设备就自动发起一次。
 void maybe_start_pairing(std::uint64_t deviceId, const std::string& udid) {
     if (deviceId == 0) return;
+    // ★ 已信任就不再发起 DDK 配对（2026-11-12）★
+    // 真机上 fd 通道配对成功后，DDK 侧仍每轮 refresh 判定「未配对设备」并重发
+    // Pair；设备重连导致 deviceId 变化，pairing_attempted 的按-id 去重也失效。
+    // DDK claim 恒定返回 27400002，这些重试必然失败，只制造诊断噪音并把
+    // 采集链路日志挤出 60 条 tail 窗口。配对记录按 UDID 持久化，换设备时
+    // set_udid 会清 paired，重插新机仍能正常发起。
+    if (iPhoneMirror::ohos_known_device::get().paired) return;
     // ★ fd 配对在跑就让路 ★：fd 通道（usbManager 备用路）不依赖驱动扩展，
     // 插线后第一条心跳就能把 Pair 发出去，是先发梯队；DDK 的扩展冷启动
     // 慢 3~5 秒。两路同时对同一台设备发 Pair 会在 bulk 管道上互相偷报文。
@@ -173,8 +180,10 @@ EnvironmentRecord DeviceManager::environment() const {
 }
 
 std::vector<DeviceRecord> DeviceManager::refresh(bool refresh_metadata) {
-    // Lockdown 元数据（设备名、机型、iOS 版本）需要一条已配对的 lockdownd
-    // 会话；本移植的配对链路刚打通，元数据读取还不在本次范围内。
+    // Lockdown 元数据（设备名、机型、iOS 版本）由 OhosPairing.cpp 的
+    // probe_lockdown_metadata() 用一次不带 Key 的只读 GetValue 探测，
+    // 结果写进设备注册表；这里按归一化 UDID 回填（见函数末尾）。
+    // DeviceName 属受保护域，未开 StartSession(+SSL) 时可能为空。
     //
     // ★ 为什么用户的 iPhone 从来不出「信任此电脑」弹窗（2026-09-19）：
     //   iOS 只在一个时刻弹它 —— 主机通过 usbmux 连到 lockdownd(62078) 后**主动发
@@ -209,11 +218,46 @@ std::vector<DeviceRecord> DeviceManager::refresh(bool refresh_metadata) {
                                             : ConnectionState::Disconnected;
         record.udid = text::utf8_to_wide(mux_device.serial);
         record.connection_type = text::utf8_to_wide(mux_device.connection_type);
-        record.status = L"mux 已识别设备；配对与 Lockdown 元数据尚未实现。";
+        record.status = L"mux 已识别设备；名称与型号由 lockdown 只读探测回填。";
         records.emplace(serial, std::move(record));
     }
 
-    for (const auto& usb_device : enumerate_apple_usb_devices()) {
+    const auto apple_usb_devices = enumerate_apple_usb_devices();
+    if (apple_usb_devices.empty()) {
+        // 一台 Apple 设备都没枚举到（拔线 / DDK 会话失效）：清掉注册表里过期的
+        // DDK 状态，浮层「身份：」不再显示已拔线设备的「DDK可见=是」。
+        iPhoneMirror::ohos_known_device::set_ddk(0, false);
+    }
+    // ★ 设备身份以 fd 通道 UDID 为基准（2026-11-09）★
+    // 对齐 libimobiledevice/usbmuxd 的 device record：UDID 由 fd 通道提供，
+    // DDK 枚举只补充采集侧状态，不再决定设备「在不在」。
+    //
+    // 两个真机回归（2026-11-09）：
+    //   ① normalize_apple_usb_serial 会给 24 位 UDID 插连字符并转小写，而注册表
+    //      存的是 fd 通道原始值。基准记录必须用**归一化后的 key**，否则与 DDK
+    //      枚举的 key 对不上，同一台设备被插成两条（截图「2 个来源」）。
+    //   ② 注册表是进程级缓存，拔线不会自动消失；因此基准记录只在 DDK 枚举
+    //      确实看到设备时放置，避免拔线后残留幽灵设备。
+    const auto known = iPhoneMirror::ohos_known_device::get();
+    const auto known_udid = transport::normalize_apple_usb_serial(known.udid);
+    if (!known_udid.empty() && !apple_usb_devices.empty()) {
+        DeviceRecord record;
+        record.mux_port = 0;
+        record.usb_connected = true;
+        record.state = known.paired ? ConnectionState::Connected
+                                    : ConnectionState::UsbPresentNoMux;
+        record.udid = text::utf8_to_wide(known.udid); // 显示保持 fd 通道原始值
+        record.connection_type = L"USB";
+        record.status = known.quicktime
+            ? (known.paired
+                ? L"设备已信任且已切到采集配置，可开始投屏。"
+                : L"设备已切到采集配置；请在 iPhone 上点「信任」。")
+            : (known.paired
+                ? L"设备已信任；正在等待 USB DDK 枚举采集配置。"
+                : L"设备已由 fd 通道识别；正在等待配对与采集配置。");
+        records.emplace(known_udid, std::move(record));
+    }
+    for (const auto& usb_device : apple_usb_devices) {
         const auto serial = transport::normalize_apple_usb_serial(usb_device.serial);
         if (serial.empty()) continue;
         // 见到还没配对过的设备就自动发起一次配对（用户选的触发方式）。
@@ -240,6 +284,27 @@ std::vector<DeviceRecord> DeviceManager::refresh(bool refresh_metadata) {
               L"请在 iPhone 上点「信任」。"
             : L"设备 USB 可见；已自动发起配对请求，请解锁 iPhone 并点「信任」。";
         records.emplace(serial, std::move(record));
+    }
+
+    // ── lockdown 元数据回填（2026-11-10）──
+    // 只读 GetValue 探测结果存在设备注册表里，按**归一化 UDID 匹配**回填，
+    // 避免把 A 机的名字串给 B 机。DeviceName 需要 StartSession(+SSL)，
+    // 未实现时保持空串，界面如实显示「—」，不拿 UDID 冒充设备名。
+    const auto meta = iPhoneMirror::ohos_known_device::get();
+    if (!meta.udid.empty()) {
+        const auto meta_key = transport::normalize_apple_usb_serial(meta.udid);
+        const auto found = records.find(meta_key);
+        if (found != records.end()) {
+            if (!meta.deviceName.empty()) {
+                found->second.name = text::utf8_to_wide(meta.deviceName);
+            }
+            if (!meta.productType.empty()) {
+                found->second.product_type = text::utf8_to_wide(meta.productType);
+            }
+            if (!meta.osVersion.empty()) {
+                found->second.os_version = text::utf8_to_wide(meta.osVersion);
+            }
+        }
     }
 
     std::vector<DeviceRecord> result;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // CaptureStatusNoticeWindow.ets —— 子窗口：投屏状态通知（错误 / USB 配置 / 已停止）
 //
 // 逐项对照上游 src/App/Windows/CaptureStatusNoticeWindow.xaml（156 行）
@@ -126,7 +128,7 @@ import {
   ON_ACCENT, DIALOG_SURFACE,
 } from '../../common/Theme';
 import { FluentSymbol } from '../../common/FluentIcon';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_capture_status_notice';
 const DOMAIN: number = 0x0100;
@@ -152,18 +154,18 @@ export enum CaptureNoticeKind {
 
 /** Strings（逐键标注）。 */
 const S_CLOSE = (): string => t('关闭');// Close
-const S_BADGE_ERROR = (): string => t('投屏未能继续');// CaptureNoticeErrorBadge
+const S_BADGE_ERROR = (): string => t_key('CaptureNoticeErrorBadge');// CaptureNoticeErrorBadge
 const S_BADGE_REVERSE_CONTROL = (): string => t('反控未能继续');// ReverseControlNoticeErrorBadge
-const S_BADGE_USB = (): string => t('USB 投屏配置未完成');// CaptureNoticeUsbBadge
+const S_BADGE_USB = (): string => t_key('CaptureNoticeUsbBadge');// CaptureNoticeUsbBadge
 const S_BADGE_STOPPED = (): string => t('投屏已停止');// CaptureNoticeStoppedBadge
-const S_HINT_ERROR = (): string => t('请检查设备和连接后重试');// CaptureNoticeErrorHint
-const S_HINT_USB = (): string => t('请重新插拔数据线后重试');// CaptureNoticeUsbHint
-const S_HINT_STOPPED = (): string => t('重启设备后可再次投屏');// CaptureNoticeStoppedHint
+const S_HINT_ERROR = (): string => t_key('CaptureNoticeErrorHint');// CaptureNoticeErrorHint
+const S_HINT_USB = (): string => t_key('CaptureNoticeUsbHint');// CaptureNoticeUsbHint
+const S_HINT_STOPPED = (): string => t_key('CaptureNoticeStoppedHint');// CaptureNoticeStoppedHint
 
 /** CaptureErrorGuidance 的三条用户动作文案（Strings 原文）。 */
-const S_ACTION_RESTART_DEVICE = (): string => t('请重启 iPhone 或 iPad 后再试。');// CaptureActionRestartDevice
-const S_ACTION_RECONNECT_DEVICE = (): string => t('请保持设备解锁，重新插拔数据线后再试。');// CaptureActionReconnectDevice
-const S_ACTION_RETRY = (): string => t('请停止投屏后重新开始；仍失败时重新连接设备。');// CaptureActionRetry
+const S_ACTION_RESTART_DEVICE = (): string => t_key('CaptureActionRestartDevice');// CaptureActionRestartDevice
+const S_ACTION_RECONNECT_DEVICE = (): string => t_key('CaptureActionReconnectDevice');// CaptureActionReconnectDevice
+const S_ACTION_RETRY = (): string => t_key('CaptureActionRetry');// CaptureActionRetry
 
 /** CaptureErrorGuidance.cs 的三个匹配标记（原文，大小写不敏感）。 */
 const NO_PING_MARKER: string = 'sent no PING';
@@ -214,7 +216,7 @@ export function capture_error_guidance_message(diagnostic: string): string {
 let pending_after_shown: (() => void) | null = null;
 
 /** 原版 ShowDeveloperPreview 用的设备名。 */
-const S_PREVIEW_DEVICE = (): string => t('预览设备');// DeveloperPreviewDeviceName
+const S_PREVIEW_DEVICE = (): string => t_key('DeveloperPreviewDeviceName');// DeveloperPreviewDeviceName
 
 function open_notice(ctx: common.Context, title: string, body: string,
                      kind: CaptureNoticeKind, reverseControl: boolean,

@@ -1,9 +1,9 @@
 #include "Transport/LibUsb0Transport.h"
-#include "Transport/AppleUsbSerial.h"
 #include "Transport/AppleUsbIdentityCache.h"
 #include "Logging.h"
 
 #include <Windows.h>
+#include <shellapi.h>
 #include <lusb0_usb.h>
 
 #include <algorithm>
@@ -26,6 +26,9 @@ constexpr std::uint16_t AppleVendorId = 0x05ac;
 constexpr std::uint8_t QuickTimeSubclass = 0x2a;
 constexpr std::uint8_t QuickTimePlaceholderSubclass = 0xfd;
 constexpr int LibUsb0TransferTimedOut = -116;
+constexpr int LibUsb0DeviceNotFound = -5;
+constexpr int LibUsb0TransientReadRetries = 12;
+constexpr auto LibUsb0TransientReadDelay = std::chrono::milliseconds(50);
 // libusb-win32 returns this value when the handle has no active configuration
 // (its internal pipe table is still at configuration 0).  It is distinct from
 // a genuinely busy interface and is the only claim failure that can be
@@ -173,11 +176,55 @@ DWORD run_configuration_helper(const AppleUsbIdentity& identity,
         throw std::runtime_error(std::format(
             "read USB configuration helper result: win32_error={}", GetLastError()));
     const auto operation_name = operation == L"activate" ? "activate" :
-        operation == L"restore" ? "restore" : "verify";
+        operation == L"restore" ? "restore" :
+        operation == L"reconnect" ? "reconnect" : "verify";
     logging::write(std::format(
         "usb_configuration_helper operation={} exit_code={}",
         operation_name, exit_code));
     return exit_code;
+}
+
+DWORD run_elevated_reconnect_helper(const AppleUsbIdentity& identity) {
+    std::wstring module_path(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, module_path.data(),
+        static_cast<DWORD>(module_path.size()));
+    if (length == 0 || length >= module_path.size())
+        throw std::runtime_error("locate USB reconnect helper failed");
+    module_path.resize(length);
+    const auto helper = std::filesystem::path(module_path).parent_path() /
+        L"iPhoneMirror.UsbConfigurationSwitch.exe";
+    if (!std::filesystem::is_regular_file(helper))
+        throw std::runtime_error("USB reconnect helper is missing");
+    // Consent has a deadline. A late accepted UAC prompt must not restart a
+    // device after the cleanup operation has already expired.
+    const auto parameters = L"reconnect " + quote_process_argument(widen_ascii(identity.serial)) +
+        L" " + std::to_wstring(identity.expected_quicktime_configuration) + L" " +
+        quote_process_argument(widen_ascii(identity.topology_id)) + L" " +
+        std::to_wstring(GetTickCount64() + 60000);
+    SHELLEXECUTEINFOW execute{.cbSize = sizeof(execute)};
+    execute.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    execute.lpVerb = L"runas";
+    execute.lpFile = helper.c_str();
+    execute.lpParameters = parameters.c_str();
+    execute.nShow = SW_HIDE;
+    logging::write("usb_reconnect action=administrator_consent_required");
+    if (!ShellExecuteExW(&execute)) {
+        const auto error = GetLastError();
+        logging::write(logging::Level::Warning, "usb_reconnect",
+            std::format("usb_reconnect action=elevation_failed win32_error={}", error));
+        return error == ERROR_CANCELLED ? 47 : 44;
+    }
+    if (!execute.hProcess) return 45;
+    const auto wait = WaitForSingleObject(execute.hProcess, 18000);
+    DWORD result = 46;
+    if (wait == WAIT_OBJECT_0 && !GetExitCodeProcess(execute.hProcess, &result))
+        result = 45;
+    // This atomic hub operation never disables a device persistently, opens
+    // a phone filter or has child processes. Do not forcibly kill an elevated
+    // process during a kernel port cycle. A timeout remains a failed restore.
+    CloseHandle(execute.hProcess);
+    logging::write(std::format("usb_reconnect elevated_helper_exit={}", result));
+    return result;
 }
 
 bool run_configuration_switch_helper(const AppleUsbIdentity& identity,
@@ -187,6 +234,9 @@ bool run_configuration_switch_helper(const AppleUsbIdentity& identity,
     const auto exit_code = run_configuration_helper(identity, operation);
     if (exit_code == 0 || exit_code == 20) return true;
     if (exit_code == 10) return false;
+    if (exit_code == 34)
+        throw std::runtime_error(
+            "USB configuration helper could not read the selected phone's serial; no configuration request was sent");
     if (exit_code == 32)
         throw std::runtime_error(std::format(
             "USB configuration helper observed {} removal but the exact interface did not return before timeout",
@@ -198,6 +248,30 @@ bool run_configuration_switch_helper(const AppleUsbIdentity& identity,
     throw std::runtime_error(std::format(
         "USB configuration helper failed: operation={} exit_code={}",
         activate ? "activate" : "restore", exit_code));
+}
+
+std::string normalize(std::string_view source) {
+    std::string value(source);
+    const auto embedded_null = value.find('\0');
+    if (embedded_null != std::string::npos) {
+        if (!std::all_of(value.begin() + static_cast<std::ptrdiff_t>(embedded_null),
+                value.end(), [](char ch) { return ch == '\0'; })) {
+            return {};
+        }
+        value.resize(embedded_null);
+    }
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
+        value.pop_back();
+    std::size_t leading{};
+    while (leading < value.size() &&
+        std::isspace(static_cast<unsigned char>(value[leading]))) ++leading;
+    if (leading != 0) value.erase(0, leading);
+    if (value.size() == 24 && value.find('-') == std::string::npos && value.find('&') == std::string::npos) {
+        value.insert(8, "-");
+    }
+    std::transform(value.begin(), value.end(), value.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
 }
 
 std::vector<UsbEndpointSet> endpoint_candidates_for(
@@ -364,7 +438,7 @@ void refresh_usb_devices() {
 struct usb_device* find_device(const AppleUsbIdentity& identity,
     usb_dev_handle** opened = nullptr, bool require_quicktime = false,
     AppleUsbDevice* selected_info = nullptr,
-    AppleUsbMatchKind* selected_match_kind = nullptr) {
+    AppleUsbMatchKind* selected_match_kind = nullptr, std::stop_token stop = {}) {
     refresh_usb_devices();
     std::vector<AppleUsbDevice> candidates;
     std::vector<struct usb_device*> raw_candidates;
@@ -401,7 +475,10 @@ struct usb_device* find_device(const AppleUsbIdentity& identity,
             raw_candidates.push_back(device);
         }
     }
-    auto selection = select_apple_usb_device(candidates, identity, false);
+    // libusb0 can recycle a filter slot for a different physical phone.
+    // For an exact request the topology is a probe-order hint only.
+    auto selection = identity.serial.empty() ?
+        select_apple_usb_device(candidates, identity, false) : AppleUsbSelection{};
     usb_dev_handle* matched_handle{};
     if (!selection.index) {
         std::vector<std::size_t> probe_order(candidates.size());
@@ -422,6 +499,7 @@ struct usb_device* find_device(const AppleUsbIdentity& identity,
                 return left_pid && !right_pid;
             });
         for (const auto index : probe_order) {
+            if (stop.stop_requested()) return nullptr;
             auto& candidate = candidates[index];
             if (!candidate.serial.empty()) continue;
             auto* device = raw_candidates[index];
@@ -430,8 +508,24 @@ struct usb_device* find_device(const AppleUsbIdentity& identity,
             if (!handle) continue;
             candidate.can_open = true;
             char value[256]{};
-            const int length = usb_get_string_simple(handle,
+            int length = usb_get_string_simple(handle,
                 device->descriptor.iSerialNumber, value, sizeof(value));
+            // After a configuration switch the serial can lag behind the
+            // interface. Retry on this same handle, never a slot-only claim.
+            if (opened && !identity.topology_id.empty() && identity.topology_id == candidate.topology_id) {
+                for (int retry = 0; length <= 0 && retry < 2 && !stop.stop_requested(); ++retry) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                    if (!stop.stop_requested())
+                        length = usb_get_string_simple(handle, device->descriptor.iSerialNumber,
+                            value, sizeof(value));
+                }
+            }
+            if (length <= 0 || stop.stop_requested() ||
+                !apple_usb_serial_equal(std::string_view(value, static_cast<std::size_t>(length)), identity.serial)) {
+                usb_close(handle);
+                continue;
+            }
+            candidate.serial.assign(value, static_cast<std::size_t>(length));
             char active_configuration{};
             if (usb_control_msg(handle, 0x80, 0x08, 0, 0,
                     &active_configuration, 1, 1000) == 1) {
@@ -439,15 +533,10 @@ struct usb_device* find_device(const AppleUsbIdentity& identity,
                     static_cast<std::uint8_t>(active_configuration);
                 candidate.active_configuration_known = true;
             }
-            if (length > 0) candidate.serial.assign(value,
-                static_cast<std::size_t>(length));
-            if (apple_usb_serial_equal(candidate.serial, identity.serial)) {
-                selection.index = index;
-                selection.match_kind = AppleUsbMatchKind::Serial;
-                matched_handle = handle;
-                break;
-            }
-            usb_close(handle);
+            selection.index = index;
+            selection.match_kind = AppleUsbMatchKind::Serial;
+            matched_handle = handle;
+            break;
         }
     }
     if (!selection.index) return nullptr;
@@ -523,6 +612,148 @@ struct usb_device* find_device(const std::string& serial,
 
 } // namespace
 
+AppleUsbIdentity make_apple_usb_identity(const AppleUsbDevice& device) noexcept {
+    AppleUsbIdentity identity;
+    try {
+        identity.serial = device.serial;
+        identity.topology_id = device.topology_id;
+    } catch (...) {
+        return {};
+    }
+    identity.original_product_id = device.product_id;
+    if (device.quicktime_endpoints.configuration != 0) {
+        identity.expected_quicktime_configuration =
+            device.quicktime_endpoints.configuration;
+    } else if (device.highest_configuration_value != 0 &&
+        device.highest_configuration_value != 0xff) {
+        identity.expected_quicktime_configuration = static_cast<std::uint8_t>(
+            device.highest_configuration_value + 1U);
+    }
+    return identity;
+}
+
+AppleUsbSelection select_apple_usb_device(
+    std::span<const AppleUsbDevice> devices, const AppleUsbIdentity& identity,
+    bool require_quicktime) noexcept {
+    AppleUsbSelection result;
+    std::optional<std::size_t> serial_index;
+    std::optional<std::size_t> serial_topology_index;
+    std::size_t serial_topology_matches{};
+    std::optional<std::size_t> topology_index;
+
+    for (std::size_t index{}; index < devices.size(); ++index) {
+        const auto& device = devices[index];
+        if (require_quicktime && !device.quicktime_configuration) continue;
+        const bool serial_match = !identity.serial.empty() &&
+            apple_usb_serial_equal(device.serial, identity.serial);
+        const bool topology_match = !identity.topology_id.empty() &&
+            device.topology_id == identity.topology_id;
+        bool candidate_serial_available{};
+        try {
+            candidate_serial_available = !normalize(device.serial).empty();
+        } catch (...) {}
+        if (serial_match) {
+            ++result.serial_matches;
+            serial_index = index;
+            if (topology_match) {
+                ++serial_topology_matches;
+                serial_topology_index = index;
+            }
+        }
+        // A physical-port fallback only bridges a descriptor whose serial is
+        // temporarily unreadable. A known, different serial is authoritative
+        // and must never be rebound to this capture session.
+        if (topology_match && !candidate_serial_available) {
+            ++result.topology_matches;
+            topology_index = index;
+        }
+    }
+
+    if (result.serial_matches == 1) {
+        result.index = serial_index;
+        result.match_kind = AppleUsbMatchKind::Serial;
+        return result;
+    }
+    if (result.serial_matches > 1) {
+        if (serial_topology_matches == 1) {
+            result.index = serial_topology_index;
+            result.match_kind = AppleUsbMatchKind::Serial;
+        } else {
+            result.ambiguous = true;
+        }
+        return result;
+    }
+    if (result.topology_matches == 1) {
+        result.index = topology_index;
+        result.match_kind = AppleUsbMatchKind::Topology;
+        return result;
+    }
+    result.ambiguous = result.topology_matches > 1;
+    return result;
+}
+
+bool apple_usb_candidate_in_scope(std::string_view candidate_topology,
+    const AppleUsbIdentity& identity) noexcept {
+    return !identity.serial.empty() || identity.topology_id.empty() ||
+        candidate_topology == identity.topology_id;
+}
+
+UsbEndpointSet select_best_quicktime_endpoints(
+    std::span<const UsbEndpointSet> candidates) noexcept {
+    UsbEndpointSet selected;
+    for (const auto& candidate : candidates) {
+        if (candidate.configuration == 0 || candidate.bulk_in == 0 ||
+            candidate.bulk_out == 0 || (candidate.bulk_in & 0x80U) == 0 ||
+            (candidate.bulk_out & 0x80U) != 0) continue;
+        const auto candidate_packet = (std::min)(candidate.bulk_in_packet_size,
+            candidate.bulk_out_packet_size);
+        const auto selected_packet = (std::min)(selected.bulk_in_packet_size,
+            selected.bulk_out_packet_size);
+        if (selected.configuration == 0 ||
+            candidate.configuration > selected.configuration ||
+            (candidate.configuration == selected.configuration &&
+                candidate_packet > selected_packet)) {
+            selected = candidate;
+        }
+    }
+    return selected;
+}
+
+UsbEndpointSet conventional_quicktime_endpoints(
+    const AppleUsbIdentity& identity) noexcept {
+    if (identity.expected_quicktime_configuration == 0) return {};
+    return {
+        .configuration = identity.expected_quicktime_configuration,
+        .interface_number = 2,
+        .alternate_setting = 0,
+        .bulk_in = 0x86,
+        .bulk_out = 0x05,
+        .bulk_in_packet_size = 512,
+        .bulk_out_packet_size = 512,
+    };
+}
+
+std::string describe_apple_usb_candidates(
+    std::span<const AppleUsbDevice> devices, const AppleUsbIdentity& identity) {
+    std::string description = std::format("count={}", devices.size());
+    for (std::size_t index{}; index < devices.size(); ++index) {
+        const auto& device = devices[index];
+        description += std::format(
+            " [{} vid={:04x} pid={:04x} bus={} addr={} open={} serial_match={} topology_match={} configs={}/{} qt={}:{}:{}:{:02x}:{:02x}]",
+            index, device.vendor_id, device.product_id, device.bus, device.address,
+            device.can_open,
+            !identity.serial.empty() && apple_usb_serial_equal(device.serial, identity.serial),
+            !identity.topology_id.empty() && device.topology_id == identity.topology_id,
+            device.configuration_count, device.highest_configuration_value,
+            device.quicktime_endpoints.configuration,
+            device.quicktime_endpoints.interface_number,
+            device.quicktime_endpoints.alternate_setting,
+            device.quicktime_endpoints.bulk_in,
+            device.quicktime_endpoints.bulk_out);
+    }
+    return description;
+}
+
 bool libusb0_installed() noexcept {
     try {
         wchar_t system_directory[MAX_PATH]{};
@@ -543,6 +774,20 @@ bool libusb0_available() noexcept {
     if (!module) return false;
     FreeLibrary(module);
     return true;
+}
+
+bool apple_usb_serial_equal(std::string_view left, std::string_view right) noexcept {
+    try {
+        const auto normalized_left = normalize(left);
+        const auto normalized_right = normalize(right);
+        return !normalized_left.empty() && !normalized_right.empty() &&
+            normalized_left == normalized_right;
+    } catch (...) {
+        // This helper is also used by the C ABI readiness probe. Treat an
+        // allocation failure as a non-match instead of allowing an exception
+        // to cross a noexcept/native boundary.
+        return false;
+    }
 }
 
 std::vector<AppleUsbDevice> enumerate_libusb0(
@@ -619,11 +864,7 @@ bool can_initialize_libusb0_quicktime_configuration(
 
 bool is_libusb0_quicktime_configuration_active(
     const AppleUsbDevice& device) noexcept {
-    return device.quicktime_configuration &&
-        device.active_configuration_known &&
-        device.active_configuration != 0 &&
-        device.active_configuration ==
-            device.quicktime_endpoints.configuration;
+    return device.quicktime_active();
 }
 
 bool is_libusb0_invalid_configuration_claim(
@@ -748,14 +989,22 @@ bool LibUsb0Connection::disable_quicktime_configuration(
     return run_configuration_switch_helper(identity, false);
 }
 
+bool LibUsb0Connection::reconnect_normal_device(const AppleUsbIdentity& identity) {
+    auto result = run_configuration_helper(identity, L"reconnect");
+    if (result == 44) result = run_elevated_reconnect_helper(identity);
+    logging::write(std::format("usb_reconnect result={} accepted={}", result, result == 0));
+    return result == 0;
+}
+
 LibUsb0Connection LibUsb0Connection::open_quicktime(const std::string& serial) {
     return open_quicktime(AppleUsbIdentity{.serial = serial});
 }
 
 LibUsb0Connection LibUsb0Connection::open_quicktime(
     const AppleUsbIdentity& identity, LibUsb0QuickTimeOpenOptions options) {
-    std::unique_lock lock(api_mutex);
     LibUsb0Connection connection;
+    // Release the lock before the connection destructor on exceptional exits.
+    std::unique_lock lock(api_mutex);
     auto fail = [&](std::string detail) -> void {
         connection.close_unlocked();
         lock.unlock();
@@ -763,32 +1012,30 @@ LibUsb0Connection LibUsb0Connection::open_quicktime(
             "open QuickTime USB interface: " + std::move(detail));
     };
 
+    if (options.stop_token.stop_requested()) fail("cancelled before device lookup");
+    if (identity.serial.empty()) fail("device serial is required");
     AppleUsbDevice selected_info;
     AppleUsbMatchKind selected_match_kind{AppleUsbMatchKind::None};
     struct usb_device* device = find_device(identity, &connection.handle_,
-        false, &selected_info, &selected_match_kind);
+        false, &selected_info, &selected_match_kind, options.stop_token);
+    if (options.stop_token.stop_requested()) fail("cancelled during device lookup");
     if (!device || !connection.handle_)
         fail("libusb0 cannot find the selected Apple device");
 
-    // A unique physical-port match may identify the re-enumerated node before
-    // its serial has been read. Verify the serial on the already selected
-    // handle before allowing the configuration-changing request. This never
-    // probes another phone and performs no PnP/configuration operation.
-    if (selected_match_kind != AppleUsbMatchKind::Serial &&
-        !identity.serial.empty() && device->descriptor.iSerialNumber != 0) {
-        char serial[256]{};
-        const int length = usb_get_string_simple(connection.handle_,
-            device->descriptor.iSerialNumber, serial, sizeof(serial));
-        if (length > 0) {
-            selected_info.serial.assign(serial, static_cast<std::size_t>(length));
-            if (apple_usb_serial_equal(selected_info.serial, identity.serial))
-                selected_match_kind = AppleUsbMatchKind::Serial;
-        }
-    }
+    if (selected_match_kind != AppleUsbMatchKind::Serial)
+        fail("selected device serial could not be verified");
 
     connection.endpoints_ = endpoints_for(*device, QuickTimeSubclass);
-    if (!connection.endpoints_.configuration &&
-        options.wait_for_activated_descriptor) {
+    // A visible configuration-5 descriptor is not proof that the device has
+    // left configuration 3. Wait for both pieces of evidence after our own
+    // activation; an existing session remains on the claim-only path.
+    if (options.wait_for_activated_descriptor &&
+        (!connection.endpoints_.configuration ||
+            !is_libusb0_quicktime_configuration_active(selected_info))) {
+        logging::write(std::format(
+            "libusb0_activation_pending active_configuration={} active_known={} descriptor_configuration={}",
+            selected_info.active_configuration, selected_info.active_configuration_known,
+            connection.endpoints_.configuration));
         const auto deadline = std::chrono::steady_clock::now() +
             ActivatedDescriptorTimeout;
         HandleConfigurationObservation observation;
@@ -799,7 +1046,10 @@ LibUsb0Connection LibUsb0Connection::open_quicktime(
             observation = observe_handle_configuration(connection.handle_,
                 identity.expected_quicktime_configuration);
             ++probes;
-            if (observation.endpoints.configuration != 0 &&
+            if (options.stop_token.stop_requested())
+                fail("cancelled during QuickTime descriptor read");
+            if (std::chrono::steady_clock::now() < deadline &&
+                observation.endpoints.configuration != 0 &&
                 observation.active_configuration_known &&
                 observation.active_configuration ==
                     observation.endpoints.configuration) {
@@ -819,7 +1069,7 @@ LibUsb0Connection LibUsb0Connection::open_quicktime(
             }
             if (std::chrono::steady_clock::now() >= deadline) {
                 fail(std::format(
-                    "activated QuickTime descriptor was not committed within {} ms "
+                    "activated QuickTime descriptor/configuration was not committed within {} ms "
                     "(probes={}, configurations={}, active_configuration={}, active_known={}, last_descriptor_result={})",
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         ActivatedDescriptorTimeout).count(),
@@ -849,6 +1099,7 @@ LibUsb0Connection LibUsb0Connection::open_quicktime(
     // Claim first. A node that has already streamed has a valid libusb0 pipe
     // table, and repeating SET_CONFIGURATION on it can race Apple's lower
     // filter while the previous PnP transition is still completing.
+    if (options.stop_token.stop_requested()) fail("cancelled before QuickTime claim");
     int claim_result = usb_claim_interface(connection.handle_,
         connection.endpoints_.interface_number);
     bool configuration_initialized{};
@@ -877,6 +1128,7 @@ LibUsb0Connection LibUsb0Connection::open_quicktime(
                 selected_match_kind, selected_info, connection.endpoints_)) {
             fail("refusing to initialize an Apple USB configuration without an exact serial and descriptor-backed QuickTime interface");
         }
+        if (options.stop_token.stop_requested()) fail("cancelled before pipe initialization");
         const int configuration_result = usb_set_configuration(
             connection.handle_, connection.endpoints_.configuration);
         if (configuration_result < 0) {
@@ -890,6 +1142,7 @@ LibUsb0Connection LibUsb0Connection::open_quicktime(
                 first_claim_win32));
         }
         configuration_initialized = true;
+        if (options.stop_token.stop_requested()) fail("cancelled before QuickTime reclaim");
         claim_result = usb_claim_interface(connection.handle_,
             connection.endpoints_.interface_number);
     }
@@ -925,15 +1178,25 @@ std::size_t LibUsb0Connection::read(std::span<std::uint8_t> destination, unsigne
     auto* handle = handle_;
     if (!handle || destination.empty())
         throw std::invalid_argument("invalid QuickTime USB read");
-    const int count = usb_bulk_read(handle, endpoints_.bulk_in,
-        reinterpret_cast<char*>(destination.data()),
-        static_cast<int>(std::min<std::size_t>(destination.size(), INT_MAX)),
-        static_cast<int>(timeout_ms));
-    if (count == LibUsb0TransferTimedOut) return 0;
-    if (count < 0)
-        throw std::runtime_error(std::format(
-            "QuickTime bulk read: libusb0 error {}", count));
-    return static_cast<std::size_t>(count);
+    const auto size = static_cast<int>(std::min<std::size_t>(destination.size(), INT_MAX));
+    for (int attempt = 0; ; ++attempt) {
+        const int count = usb_bulk_read(handle, endpoints_.bulk_in,
+            reinterpret_cast<char*>(destination.data()), size,
+            static_cast<int>(timeout_ms));
+        if (count == LibUsb0TransferTimedOut) return 0;
+        if (count == LibUsb0DeviceNotFound && attempt < LibUsb0TransientReadRetries) {
+            // During the legacy filter's QuickTime re-enumeration, libusb0 can
+            // report a missing pipe for a few polls while the same device node
+            // is being rebuilt. Keep the handle alive and retry briefly before
+            // promoting it to a real capture failure.
+            std::this_thread::sleep_for(LibUsb0TransientReadDelay);
+            continue;
+        }
+        if (count < 0)
+            throw std::runtime_error(std::format(
+                "QuickTime bulk read: libusb0 error {}", count));
+        return static_cast<std::size_t>(count);
+    }
 }
 
 void LibUsb0Connection::write(std::span<const std::uint8_t> source, unsigned timeout_ms) {

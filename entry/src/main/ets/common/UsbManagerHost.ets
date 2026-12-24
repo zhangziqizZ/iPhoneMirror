@@ -4,9 +4,9 @@
 //
 // ★ 为什么需要这一层 ★
 //
-// USB DDK 通道（OhosUsbTransport）有两个绕不开的闸门：
-//   1. ACCESS_DDK_USB 要进签名 profile 的 allowed-acls —— profile 由 AGC 签发，
-//      本地改不了 ⇒ 装包被拒（9568289）；
+// USB DDK 通道（OhosUsbTransport）有两道闸门：
+//   1. ACCESS_DDK_USB 要进签名 profile 的 allowed-acls —— 这条已于 2026-11-08
+//      核实放行（当前 .p7b 的 allowed-acls 已含该权限），装包不再是阻塞；
 //   2. OH_Usb_GetDevices() 按 module.json5 驱动扩展声明的 VID/PID 过滤 ⇒
 //      还要驱动扩展 bind 成功才看得到设备。
 //
@@ -33,6 +33,7 @@
 // per-fd 记账（proc_bulk → claimintf），两条路径一旦混用会互相顶掉。
 // 我们的数据传输全部走 native fd，ArkTS 侧只当"开 fd 的门"。
 
+import { get_usb_devices_cached } from './UsbHostProbe';
 import { usbManager } from '@kit.BasicServicesKit';
 import { BusinessError } from '@ohos.base';
 
@@ -71,6 +72,28 @@ let cachedDeviceName: string = '';
  *  供子窗口（文件管理）复用同一条通道，不必各自再开 pipe。 */
 export function current_cached_fd(): number {
   return cachedFd;
+}
+
+/**
+ * 轻量插入检测：只读 getDevices()，不授权、不连设备、不弹任何窗。
+ * 返回 Apple 设备的 device.name（"busNum-devAddr"）；没插 Apple 设备返回空串。
+ *
+ * 用途：500ms 心跳里调用，不等 2 秒那轮 refresh 就能在**插线瞬间**触发
+ * fd 通道配对。getDevices() 是廉价只读调用，无副作用。
+ */
+export function detect_apple_device_now(): string {
+  try {
+    const devices: Array<Readonly<usbManager.USBDevice>> = get_usb_devices_cached();
+    for (const device of devices) {
+      if (device.vendorId === APPLE_VENDOR_ID) {
+        return device.name;
+      }
+    }
+  } catch {
+    // 801（能力未开放）等：完整诊断交给 open_usb_fd_channel，这里只当"没看到"。
+    return '';
+  }
+  return '';
 }
 
 /** 关闭之前开着的 pipe（新设备插入 / 调用方要求重置时）。 */
@@ -187,6 +210,7 @@ export async function open_usb_fd_channel(): Promise<UsbFdChannel> {
         result.summary =
           `usbManager.connectDevice 失败（${failure.code}）：${failure.message}`;
       }
+
       return result;
     }
     result.stage = 'connected';
@@ -201,11 +225,21 @@ export async function open_usb_fd_channel(): Promise<UsbFdChannel> {
       result.stage = 'failed';
       result.summary =
         `usbManager.getFileDescriptor 失败（${failure.code}）：${failure.message}`;
+      try {
+        usbManager.closePipe(pipe);
+      } catch {
+        // pipe 可能已被系统回收，忽略。
+      }
       return result;
     }
     if (fd < 0) {
       result.stage = 'failed';
       result.summary = 'getFileDescriptor 返回了无效的 fd';
+      try {
+        usbManager.closePipe(pipe);
+      } catch {
+        // pipe 可能已被系统回收，忽略。
+      }
       return result;
     }
 

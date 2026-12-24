@@ -397,12 +397,9 @@ raop_rtp_thread_time(void *arg)
     struct sockaddr_storage saddr;
     socklen_t saddrlen;
     unsigned char packet[128];
-    unsigned int packetlen;
-    unsigned char time[32]={0x80,0xd2,0x00,0x07,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
-            ,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
-    };
-    uint64_t base = now_us();
-    uint64_t rec_pts = 0;
+
+    /* RAOP 32 字节时间同步：收到请求立即应答（原实现阻塞 recvfrom + 每轮睡 1 秒，
+     * 且 offset 16 Receive Timestamp 恒为 0、时间基准错误，导致音频时钟同步失败与 stop 卡 join）。 */
     while (1) {
         MUTEX_LOCK(raop_rtp->run_mutex);
         if (!raop_rtp->running) {
@@ -410,37 +407,46 @@ raop_rtp_thread_time(void *arg)
             break;
         }
         MUTEX_UNLOCK(raop_rtp->run_mutex);
-        uint64_t send_time = now_us() - base + rec_pts;
 
-        byteutils_put_timeStamp(time, 24, send_time);
-        logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp_thread_time send time 32 bytes, port = %d", raop_rtp->timing_rport);
-        struct sockaddr_in *addr = (struct sockaddr_in *)&raop_rtp->remote_saddr;
-        addr->sin_port = htons(raop_rtp->timing_rport);
-        int sendlen = sendto(raop_rtp->tsock, (char *)time, sizeof(time), 0, (struct sockaddr *) &raop_rtp->remote_saddr, raop_rtp->remote_saddr_len);
-        logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp_thread_time sendlen = %d", sendlen);
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(raop_rtp->tsock, &rfds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 10000; /* 10ms */
+        int ret = select(raop_rtp->tsock + 1, &rfds, NULL, NULL, &tv);
+        if (ret < 0) {
+            if (errno == EINTR) continue;
+            sleepms(5);
+            continue;
+        }
+        if (ret == 0) continue;
 
         saddrlen = sizeof(saddr);
-        packetlen = recvfrom(raop_rtp->tsock, (char *)packet, sizeof(packet), 0,
-                             (struct sockaddr *)&saddr, &saddrlen);
-        int type_t = packet[1] & ~0x80;
-        logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp_thread_time receive time type_t 0x%02x, packetlen = %d", type_t, packetlen);
-        if (type_t == 0x53) {
+        ssize_t packetlen = recvfrom(raop_rtp->tsock, (char *)packet, sizeof(packet), 0,
+                                     (struct sockaddr *)&saddr, &saddrlen);
+        uint64_t recv_us = now_us();
+        if (packetlen < 32) continue;
 
-        }
-        uint64_t Origin_Timestamp = byteutils_read_timeStamp(packet, 8);
-        uint64_t Receive_Timestamp = byteutils_read_timeStamp(packet, 16);
-        uint64_t Transmit_Timestamp = byteutils_read_timeStamp(packet, 24);
+        unsigned char time[32];
+        memset(time, 0, sizeof(time));
+        time[0] = 0x80;
+        time[1] = 0xd2;
+        time[2] = 0x00;
+        time[3] = 0x07;
+        /* Origin(8..15) 回显请求的发送时间戳；请求 offset 24 全 0 时退回其 offset 8 */
+        int origin_zero = 1;
+        for (int k = 24; k < 32; ++k) { if (packet[k] != 0) { origin_zero = 0; break; } }
+        memcpy(time + 8, origin_zero ? (packet + 8) : (packet + 24), 8);
+        byteutils_put_timeStamp(time, 16, recv_us);   /* Receive Timestamp */
+        byteutils_put_timeStamp(time, 24, now_us());  /* Transmit Timestamp */
 
-        rec_pts = Receive_Timestamp;
-
-        struct timeval now;
-        struct timespec outtime;
-        MUTEX_LOCK(raop_rtp->time_mutex);
-        gettimeofday(&now, NULL);
-        outtime.tv_sec = now.tv_sec + 1;  // Reduced from 3 to 1 second for faster timeout
-        outtime.tv_nsec = now.tv_usec * 1000;
-        int ret = pthread_cond_timedwait(&raop_rtp->time_cond, &raop_rtp->time_mutex, &outtime);
-        MUTEX_UNLOCK(raop_rtp->time_mutex);
+        struct sockaddr_storage dest;
+        memcpy(&dest, &raop_rtp->remote_saddr, sizeof(dest));
+        struct sockaddr_in *addr = (struct sockaddr_in *)&dest;
+        addr->sin_port = htons(raop_rtp->timing_rport);
+        sendto(raop_rtp->tsock, (char *)time, sizeof(time), 0,
+               (struct sockaddr *)&dest, raop_rtp->remote_saddr_len);
     }
 
     logger_log(raop_rtp->logger, LOGGER_INFO, "Exiting UDP raop_rtp_thread_time thread");

@@ -191,6 +191,10 @@ def fmt(value):
 def build_prefix(icons):
     """生成「自动生成区」全部内容（文件头 + 数据表 + icon_glyph + 清单注释）。"""
     lines = []
+    # SPDX 头：与 tools/add_spdx_headers.py 补的其它自有源文件保持一致。
+    # 本文件是生成产物，直接改会被下次生成覆盖，所以只能改这里。
+    lines.append('// SPDX-License-Identifier: GPL-3.0-only')
+    lines.append('//')
     lines.append('// FluentIcon.ets —— Fluent System Icons 的矢量路径表（自动生成，勿手改上半部分）')
     lines.append('//')
     lines.append('// 生成器：tools/gen_fluent_icons.py（路径表／本文件上半部分）／tools/gen_font_ink.py（字体墨迹核对）')
@@ -319,6 +323,18 @@ def load_handwritten(out_path):
     return cur[doc_start:end_idx].strip('\n')
 
 
+def _existing_eol(path):
+    """目标文件当前用的行尾符（'crlf' / 'lf'）。文件不存在按 'lf'。"""
+    if not os.path.exists(path):
+        return 'lf'
+    with open(path, 'rb') as fh:
+        data = fh.read(65536)
+    idx = data.find(b'\n')
+    if idx > 0 and data[idx - 1:idx] == b'\r':
+        return 'crlf'
+    return 'lf'
+
+
 def main():
     src_dir = sys.argv[1]
     out_path = sys.argv[2]
@@ -349,8 +365,15 @@ def main():
     )
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, 'w', encoding='utf-8') as fh:
-        fh.write(out)
+    # ★ 二进制写出 + 沿用目标文件原有的行尾符。
+    #   文本模式（open(..., 'w')）在 Windows 上会把 '\n' 写成 '\r\n'，
+    #   在鸿蒙/Linux 上又保持 '\n' —— 同一份生成器在不同机器上产出的行尾不一样，
+    #   diff 起来满屏噪声。这里按**目标文件当前用什么行尾**来写，输出才可复现。
+    eol = '\r\n' if _existing_eol(out_path) == 'crlf' else '\n'
+    if eol != '\n':
+        out = out.replace('\n', '\r\n')
+    with open(out_path, 'wb') as fh:
+        fh.write(out.encode('utf-8'))
 
     print(f'生成 {out_path}')
     print(f'图标数：{len(icons)}（数据表 {len(icons)} 项 + 手写组件区）')

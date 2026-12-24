@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "iPhoneMirror 鸿蒙 PC 投屏模块"
+      "value": "Mirract 鸿蒙 PC 投屏模块"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "iPhoneMirror 主能力"
+      "value": "Mirract 主能力"
     },
     {
       "name": "EntryAbility_label",
-      "value": "iPhoneMirror"
+      "value": "Mirract"
     },
     {
       "name": "usb_perm_reason",
@@ -38,11 +38,11 @@
     },
     {
       "name": "StandalonePreviewAbility_label",
-      "value": "iPhoneMirror 独立预览"
+      "value": "Mirract 独立预览"
     },
     {
       "name": "DriverExtAbility_label",
-      "value": "iPhoneMirror USB 驱动"
+      "value": "Mirract USB 驱动"
     },
     {
       "name": "net_perm_reason",
@@ -71,6 +71,22 @@
     {
       "name": "imagevideo_perm_reason",
       "value": "截图功能需要将预览画面保存到系统相册"
+    },
+    {
+      "name": "DeviceTrustAbility_desc",
+      "value": "确认 iPhone 或 iPad 的设备信任状态"
+    },
+    {
+      "name": "DeviceTrustAbility_label",
+      "value": "确认设备信任状态"
+    },
+    {
+      "name": "DeveloperDetailsAbility_desc",
+      "value": "查看有线投屏链路的开发者诊断信息"
+    },
+    {
+      "name": "DeveloperDetailsAbility_label",
+      "value": "开发者详细信息"
     }
   ]
 }

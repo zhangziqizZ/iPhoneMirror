@@ -67,10 +67,10 @@ GitHub 提供**私密漏洞报告**（Security Advisories）功能，本仓库�
 - **AppGallery 上架**会让本应用暴露在更广攻击面下 ——
   审核机制无法保证没有改包。请从**官方渠道**下载本应用的安装包
   （GitHub Releases → AppGallery → 官网）。
-- **鸿蒙 USB DDK 权限**：`ohos.permission.ACCESS_DDK_USB` 的 `availableLevel`
-  是 `system_basic`，ACG 签发的调试 profile 里没有对应 ACL ⇒ **带上它安装会报
-  `9568289`**。它已被临时移出权限声明，因此本包不做 USB 访问（也就不弹授权）。
-  恢复后仍需用户逐台授权 —— 未经授权的设备永远不能被访问。
+- **鸿蒙 USB DDK 权限**：`ohos.permission.ACCESS_DDK_USB` 是 `system_basic` 级、
+  必须进签名 profile 的 `acls.allowed-acls`。当前调试 profile 已放行该权限，带声明的
+  HAP 可正常安装、`OH_Usb_Init()` 不再返回权限错；访问每台设备仍需系统逐台授权 ——
+  未经授权的设备永远不能被访问。
 - **plist 解析无递归深度上限（已知，暂不修）**：RTSP 握手期间解析 iPhone 发来的
   二进制 plist 走的是第三方实现（`third_party/airplayserver` 内的 `bplist_parse_object`），
   它自身递归且**没有深度上限**。构造足够深的嵌套 plist 理论上可耗尽调用栈。

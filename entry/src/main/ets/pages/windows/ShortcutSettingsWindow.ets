@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // ShortcutSettingsWindow.ets —— 子窗口 13/20：快捷键设置
 //
 // 逐项对照上游 src/App/Windows/ShortcutSettingsWindow.xaml（157 行）
@@ -137,7 +139,7 @@ import {
   TEXT, MUTED_TEXT, ACCENT, ERROR, BORDER, SHORTCUT_CLEAR_ICON, CONTROL_FILL,
 } from '../../common/Theme';
 import { FluentSymbol } from '../../common/FluentIcon';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_shortcut_settings';
 const DOMAIN: number = 0x0100;
@@ -182,8 +184,8 @@ const S_MOD_CTRL = (): string => t('Ctrl');
 const S_MOD_ALT = (): string => t('Alt');
 const S_MOD_SHIFT = (): string => t('Shift');
 /** ShortcutMouseRight / ShortcutMouseMiddle。 */
-const S_MOUSE_RIGHT = (): string => t('右键');
-const S_MOUSE_MIDDLE = (): string => t('中键');
+const S_MOUSE_RIGHT = (): string => t_key('ShortcutMouseRight');
+const S_MOUSE_MIDDLE = (): string => t_key('ShortcutMouseMiddle');
 
 /** 可识别的功能键：F1-F11（F12 按 cs 注释保留给调试器）。 */
 const FUNCTION_KEY_CODES: number[] = [
@@ -236,6 +238,17 @@ const ESCAPE_LABEL: string = 'Esc';   // cs: new KeyConverter().ConvertToString(
 
 /** cs Default「F9」/ AppSwitcherDefault「中键」/ HomeDefault「右键」/ BossKeyDefault「Ctrl+Alt+B」。 */
 const DEFAULT_SHORTCUT: ShortcutBinding = { modifiers: 0, virtualKey: KeyCode.KEYCODE_F9 };
+
+/** 供状态窗提示读取当前用户绑定的蓝牙控制快捷键显示名（上游 Format 的 {0} 参数）。 */
+export function bluetooth_release_shortcut_label(): string {
+  const vk: number = AppStorage.get<number>(virtual_key_name('BluetoothControl')) ?? KeyCode.KEYCODE_F9;
+  const mods: number = AppStorage.get<number>(modifiers_key('BluetoothControl')) ?? 0;
+  let prefix: string = '';
+  if ((mods & MOD_CONTROL) !== 0) prefix += 'Ctrl+';
+  if ((mods & MOD_ALT) !== 0) prefix += 'Alt+';
+  if ((mods & MOD_SHIFT) !== 0) prefix += 'Shift+';
+  return prefix + key_label(vk);
+}
 const APPSWITCHER_SHORTCUT: ShortcutBinding =
   { modifiers: 0, virtualKey: VK_MOUSE_MIDDLE };
 const HOME_SHORTCUT: ShortcutBinding = { modifiers: 0, virtualKey: VK_MOUSE_RIGHT };
@@ -534,7 +547,7 @@ export function open_shortcut_settings(ctx: common.Context): void {
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: '快捷键设置',              // Strings: ShortcutSettingsTitle
+    title: t_key('ShortcutSettingsTitle'),              // Strings: ShortcutSettingsTitle
     width: 560,
     height: 650,
     resizable: false,                 // ResizeMode="NoResize"
@@ -717,7 +730,7 @@ struct ShortcutSettingsWindow {
   /** Row * 第一行：ShortcutSettingsDescription（Muted 11 Wrap，Margin 0,0,0,12）。 */
   @Builder
   notice() {
-    Text('配置投屏工具的快捷键。')
+    Text(t_key('ShortcutSettingsDescription'))
       .fontSize(11)
       .fontColor(MUTED_TEXT)
       .width('100%')
@@ -745,7 +758,7 @@ struct ShortcutSettingsWindow {
   @Builder
   footer() {
     Column() {
-      Text('聚焦输入框后按下快捷键。Backspace 或 Delete 可解除绑定；F1-F11、右键、中键可单独使用。')
+      Text(t_key('ShortcutSettingsCaptureHint'))
         .fontSize(11)
         .fontColor(MUTED_TEXT)
         .width('100%')
@@ -769,7 +782,7 @@ struct ShortcutSettingsWindow {
       Column().layoutWeight(1);
 
       SecondaryButton({
-        label: '取消',                     // Strings: Cancel
+        label: t_key('Cancel'),                     // Strings: Cancel
         minButtonWidth: 84,
         on_action: (): void => { this.on_close(); },
       });
@@ -777,7 +790,7 @@ struct ShortcutSettingsWindow {
       Column().width(8);
 
       PrimaryButton({
-        label: '保存',                     // Strings: Save
+        label: t_key('Save'),                     // Strings: Save
         minButtonWidth: 96,
         on_action: (): void => { this.on_save(); },
       });
@@ -790,7 +803,7 @@ struct ShortcutSettingsWindow {
     Column() {
       SubWindowShell({
         windowName: WINDOW_NAME,
-        title: '快捷键设置',              // Strings: ShortcutSettingsTitle
+        title: t_key('ShortcutSettingsTitle'),              // Strings: ShortcutSettingsTitle
         gap: SUBWINDOW_ROW_GAP,           // 行 1 = 16
         hasNotice: true,                  // 行 2 的首个子行：Description
         noticeGap: 0,

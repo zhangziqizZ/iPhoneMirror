@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // BluetoothClientBindingWindow.ets —— 子窗口 12/20：绑定蓝牙手机（蓝牙反控的客户端选择）
 //
 // 逐项对照上游（main 1.8.4 与 linux 1.8.1 的这两个文件**逐字节相同**，已 diff 确认）
@@ -120,7 +122,7 @@ import {
   BUTTON_CORNER, DISABLED_OPACITY,
 } from '../../common/Theme';
 import { BluetoothHidPeripheral, BluetoothHidClient } from '../../common/BluetoothHidPeripheral';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_bluetooth_binding';
 const DOMAIN: number = 0x0100;
@@ -231,7 +233,7 @@ export const SAMPLE_CLIENTS: BluetoothClientInfo[] = [
   new BluetoothClientInfo('gatt-client-3c07', 'iPad Pro', '7C:2A:31:5E:88:19',
     '2026-09-13 22:29:44'),
   new BluetoothClientInfo('gatt-client-b195', 'iPhone', 'D0:81:7A:4F:2B:36',
-    '2026-09-13 21:58:12', '客厅 iPhoneMirror'),
+    '2026-09-13 21:58:12', '客厅 Mirract'),
 ];
 
 /**
@@ -263,19 +265,19 @@ export function clients_from_hid(): BluetoothClientInfo[] {
 }
 
 /** 原版 BluetoothClientBindingTargetFormat 的 {0}。 */
-const S_TARGET_FORMAT = (): string => t('请选择与“{0}”对应的蓝牙手机');
+const S_TARGET_FORMAT = (): string => t_key('BluetoothClientBindingTargetFormat');
 /** Strings: BluetoothClientBindingHint */
-const S_HINT = (): string => t('首次使用此投屏设备时，请确认列表中的蓝牙客户端就是当前设备。之后切换选项卡会自动使用此绑定。');
+const S_HINT = (): string => t_key('BluetoothClientBindingHint');
 /** Strings: BluetoothClientBindingUnbind */
-const S_UNBIND = (): string => t('解除绑定');
+const S_UNBIND = (): string => t_key('BluetoothClientBindingUnbind');
 /** Strings: BluetoothClientBindingRefresh（也是刷新按钮的 ToolTip / AutomationProperties.Name） */
-const S_REFRESH = (): string => t('刷新蓝牙客户端');
+const S_REFRESH = (): string => t_key('BluetoothClientBindingRefresh');
 /** Strings: BluetoothClientBindingConfirm */
-const S_CONFIRM = (): string => t('确认绑定');
+const S_CONFIRM = (): string => t_key('BluetoothClientBindingConfirm');
 /** Strings: Cancel */
-const S_CANCEL = (): string => t('取消');
+const S_CANCEL = (): string => t_key('Cancel');
 /** Strings: BluetoothClientBindingTitle */
-const S_TITLE = (): string => t('绑定蓝牙手机');
+const S_TITLE = (): string => t_key('BluetoothClientBindingTitle');
 /** 平台替换 ①：列表为演示数据（真实客户端为空时）时才显示的常驻说明。 */
 const S_MOCK_NOTE: string =
   '以上为演示数据：当前没有蓝牙客户端连着本机（真实列表来自 BLE HID 外设的 GATT 连接）。';
@@ -285,7 +287,7 @@ const S_REFRESH_OK_FORMAT = (): string => t('已刷新：{0} 个蓝牙客户端'
 const S_REFRESH_EMPTY: string =
   '已刷新：当前没有蓝牙客户端连接。请先在设置面板开启蓝牙反向控制，再在 iPhone 的「蓝牙」里连接本机。';
 /** 解除绑定的真实结果说明（本移植没有持久化绑定）。 */
-const S_UNBIND_OK_FORMAT = (): string => t('已清除「{0}」的绑定标记（本移植未做持久化，重启后回到原状）');
+const S_UNBIND_OK_FORMAT = (): string => t('已清除「{0}」的绑定标记');
 const S_UNBIND_NONE = (): string => t('该条目当前没有绑定标记可清除。');
 
 /** 条目里那颗「解除绑定」按钮（原版 Padding="10,5"、跟随隐式 Button 的圆角 11）。 */

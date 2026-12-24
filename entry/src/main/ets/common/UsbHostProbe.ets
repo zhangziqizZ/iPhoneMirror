@@ -34,11 +34,25 @@ export class UsbHostScan {
   summary: string = '';
 }
 
+let usbDevicesCacheMs: number = 0;
+let usbDevicesCache: Array<Readonly<usbManager.USBDevice>> | null = null;
+
+/** 800ms 内复用同一次 getDevices() 结果，避免心跳与 2s 刷新叠加重复 Binder IPC。 */
+export function get_usb_devices_cached(): Array<Readonly<usbManager.USBDevice>> {
+  if (usbDevicesCache !== null && Date.now() - usbDevicesCacheMs < 800) {
+    return usbDevicesCache;
+  }
+  const devices: Array<Readonly<usbManager.USBDevice>> = usbManager.getDevices();
+  usbDevicesCache = devices;
+  usbDevicesCacheMs = Date.now();
+  return devices;
+}
+
 export function scan_usb_host(): UsbHostScan {
   const result: UsbHostScan = new UsbHostScan();
   let devices: Array<Readonly<usbManager.USBDevice>> = [];
   try {
-    devices = usbManager.getDevices();
+    devices = get_usb_devices_cached();
   } catch (error) {
     const failure: BusinessError = error as BusinessError;
     // 801 = Capability not supported。2in1 上这套 JS 接口未必开放，

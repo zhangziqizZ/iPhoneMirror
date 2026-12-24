@@ -40,6 +40,42 @@ int count_disable_actions(std::span<const UsbConfigurationObservation> observati
 } // namespace
 
 int main() {
+    using iPhoneMirror::capture::detail::unclaimed_usb_observation;
+    check(unclaimed_usb_observation(true, 3, 5, false) == UsbConfigurationObservation::Missing &&
+        unclaimed_usb_observation(true, 3, 5, true) == UsbConfigurationObservation::Normal &&
+        unclaimed_usb_observation(true, 5, 5, true) == UsbConfigurationObservation::QuickTime &&
+        unclaimed_usb_observation(true, 6, 5, true) == UsbConfigurationObservation::Missing &&
+        unclaimed_usb_observation(false, 5, 5, false) == UsbConfigurationObservation::Missing &&
+        unclaimed_usb_observation(true, 0, 5, true) == UsbConfigurationObservation::Missing,
+        "cancel during activation waits for a stable normal stack or confirmed live QuickTime");
+    using iPhoneMirror::capture::detail::has_residual_quicktime_configuration;
+    check(has_residual_quicktime_configuration(true, false, 5, 5) &&
+        has_residual_quicktime_configuration(true, false, 6, 6),
+        "started PnP children can coexist with the exact live QuickTime configuration");
+    check(!has_residual_quicktime_configuration(true, false, 3, 5) &&
+        !has_residual_quicktime_configuration(true, false, 5, 6) &&
+        !has_residual_quicktime_configuration(true, false, 0, 0) &&
+        !has_residual_quicktime_configuration(false, false, 5, 5) &&
+        !has_residual_quicktime_configuration(true, true, 5, 5),
+        "normal, mismatched, unknown, transitioning and managed devices are excluded");
+    using iPhoneMirror::capture::detail::should_reconnect_normal_usb_device;
+    using iPhoneMirror::capture::detail::can_retry_normal_usb_reconnect;
+    check(can_retry_normal_usb_reconnect(1, true, 3, 2) &&
+        !can_retry_normal_usb_reconnect(0, true, 3, 2) &&
+        !can_retry_normal_usb_reconnect(2, true, 3, 2) &&
+        !can_retry_normal_usb_reconnect(1, true, 3, 1) &&
+        !can_retry_normal_usb_reconnect(1, false, 3, 2) &&
+        !can_retry_normal_usb_reconnect(1, true, 5, 2) &&
+        !can_retry_normal_usb_reconnect(1, true, 0, 2),
+        "retry only after a confirmed first cycle, stable normal stack and repeated USBMux absence");
+    check(should_reconnect_normal_usb_device(false, true, 3, true, false),
+        "only the restored normal stack missing its exact Apple USB row authorizes a reconnect");
+    check(!should_reconnect_normal_usb_device(true, true, 3, true, false) &&
+        !should_reconnect_normal_usb_device(false, false, 3, true, false) &&
+        !should_reconnect_normal_usb_device(false, true, 5, true, false) &&
+        !should_reconnect_normal_usb_device(false, true, 3, false, false) &&
+        !should_reconnect_normal_usb_device(false, true, 3, true, true),
+        "healthy, unknown, streaming and transitioning devices must never be cycled");
     constexpr std::array normal_exact{
         UsbConfigurationCandidateEvidence{true, true, false},
         UsbConfigurationCandidateEvidence{false, true, true},

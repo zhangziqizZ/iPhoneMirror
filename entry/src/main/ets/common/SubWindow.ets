@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // SubWindow.ets —— 子窗口共用外壳与开窗/关窗
 //
 // 数据源（逐条对应，值一个不改）：
@@ -691,6 +693,21 @@ async function create_with_401_fallback(owner: window.Window, spec: SubWindowSpe
   return attempt.win;
 }
 
+/** 尽力隐藏子窗口的系统标题栏与系统三键（无权限或类型不支持时静默降级，不影响子窗显示）。 */
+function apply_subwindow_chrome(sub: window.Window | null): void {
+  if (sub === null) {
+    return;
+  }
+  try {
+    sub.setWindowDecorVisible(false);
+  } catch (e) {
+  }
+  try {
+    sub.setWindowTitleButtonVisible(false, false, false);
+  } catch (e) {
+  }
+}
+
 export class SubWindowHost {
   /**
    * 关窗前拦截钩子 —— 对应原版窗口 `Closing="OnWindowClosing"` 里 `e.Cancel = true`。
@@ -776,6 +793,7 @@ export class SubWindowHost {
     const existing: window.Window | null = SubWindowHost.find(spec.name);
     if (existing !== null) {
       try {
+        apply_subwindow_chrome(existing);
         await existing.showWindow();
       } catch (error) {
         report_open_failure(spec.name, '前置已存在的窗口', error as BusinessError);
@@ -849,7 +867,15 @@ export class SubWindowHost {
       }
 
       await sub.setUIContent(spec.page);
+      apply_subwindow_chrome(sub);
       await sub.showWindow();
+      apply_subwindow_chrome(sub);
+      setTimeout((): void => {
+        try {
+          apply_subwindow_chrome(sub);
+        } catch (e) {
+        }
+      }, 600);
 
       // ★ showWindow 之后再显式 resize 一次。
       // 实测：createSubWindowWithOptions 的 windowRect 在部分设备形态上只对**位置**
@@ -902,4 +928,14 @@ export class SubWindowHost {
       hilog.warn(DOMAIN, TAG, '清空 %{public}s 失败', SUBWINDOW_ERROR_KEY);
     }
   }
+}
+
+/** 便捷构造完整 SubWindowSpec（上游 CenterOwner 子窗口默认 modal=true）。 */
+export function make_subwindow_spec(name: string, page: string, title: string,
+  width: number, height: number, resizable: boolean = false,
+  minWidth: number = 0, minHeight: number = 0, modal: boolean = true): SubWindowSpec {
+  return {
+    name: name, page: page, title: title, width: width, height: height,
+    resizable: resizable, minWidth: minWidth, minHeight: minHeight, modal: modal
+  };
 }

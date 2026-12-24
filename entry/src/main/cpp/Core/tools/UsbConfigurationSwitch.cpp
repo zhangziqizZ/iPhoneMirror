@@ -2,6 +2,7 @@
 #include <cfgmgr32.h>
 
 #include "Transport/UsbInterfaceTransitionPolicy.h"
+#include "UsbDeviceReconnect.h"
 
 #include <lusb0_usb.h>
 
@@ -228,11 +229,13 @@ private:
 
 bool quicktime_descriptor_matches(const struct usb_device& device,
     std::uint8_t expected_configuration) noexcept {
+    if (!device.config) return false;
     for (int c = 0; c < device.descriptor.bNumConfigurations; ++c) {
         const auto& config = device.config[c];
-        if (config.bConfigurationValue != expected_configuration) continue;
+        if (!config.interface || config.bConfigurationValue != expected_configuration) continue;
         for (int i = 0; i < config.bNumInterfaces; ++i) {
             const auto& group = config.interface[i];
+            if (!group.altsetting) continue;
             for (int a = 0; a < group.num_altsetting; ++a) {
                 const auto& interface = group.altsetting[a];
                 if (interface.bInterfaceClass == 0xff &&
@@ -259,9 +262,11 @@ std::string topology_scope(std::string_view value) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 5) return 21;
+    if (argc != 5 && argc != 6) return 21;
     const std::wstring_view operation(argv[1]);
-    if (operation != L"activate" && operation != L"restore") return 22;
+    if (operation != L"activate" && operation != L"restore" &&
+        operation != L"inspect" && operation != L"reconnect") return 22;
+    if (argc == 6 && operation != L"reconnect") return 21;
     const auto expected_serial = normalize(narrow_ascii(argv[2]));
     if (expected_serial.empty()) return 23;
     const auto expected_topology = narrow_ascii(argv[4]);
@@ -279,14 +284,30 @@ int wmain(int argc, wchar_t** argv) {
     const auto expected_configuration =
         static_cast<std::uint8_t>(parsed_configuration);
 
+    // This path never opens a phone interface or enters the legacy USB API.
+    if (operation == L"reconnect") {
+        std::uint64_t deadline{};
+        if (argc == 6) {
+            try {
+                std::size_t consumed{};
+                deadline = std::stoull(argv[5], &consumed);
+                if (consumed != std::wstring_view(argv[5]).size() || deadline == 0)
+                    return 24;
+            } catch (...) { return 24; }
+        }
+        return reconnect_selected_apple_usb(expected_serial, deadline);
+    }
+
     usb_init();
     if (usb_find_busses() < 0 || usb_find_devices() < 0) return 3;
     bool saw_apple{};
     bool saw_topology{};
     struct usb_device* exact_topology_device{};
     struct usb_device* scoped_device{};
+    struct usb_device* restore_candidate{};
     std::size_t exact_topology_matches{};
     std::size_t scoped_matches{};
+    std::size_t restore_candidates{};
     for (struct usb_bus* bus = usb_get_busses(); bus; bus = bus->next) {
         for (struct usb_device* device = bus->devices; device;
              device = device->next) {
@@ -301,10 +322,9 @@ int wmain(int argc, wchar_t** argv) {
             if (topology_matches) saw_topology = true;
             // Selection is deliberately handle-free. Opening every Apple
             // node to compare serials enters AppleUsbFilter on both phones and
-            // can overlap another device's PnP transition. The full libusb0
-            // topology contains its synthetic slot and is authoritative while
-            // present; a broader bus/location scope is allowed only when it
-            // contains exactly one Apple node.
+            // can overlap another device's PnP transition. Prefer the full
+            // slot. If it vanished, require one scoped Apple node or, only
+            // for restore, one matching QuickTime descriptor in that scope.
             if (exact_topology_match) {
                 ++exact_topology_matches;
                 exact_topology_device = device;
@@ -312,15 +332,21 @@ int wmain(int argc, wchar_t** argv) {
             if (topology_matches) {
                 ++scoped_matches;
                 scoped_device = device;
+                // Cancel can arrive before the stream records its new slot.
+                // Narrow only the restore lookup, without opening any sibling.
+                if (operation == L"restore" &&
+                    quicktime_descriptor_matches(*device, expected_configuration)) {
+                    restore_candidate = device;
+                    ++restore_candidates;
+                }
             }
         }
     }
 
-    if (exact_topology_matches > 1 ||
-        (exact_topology_matches == 0 && scoped_matches > 1))
-        return 29;
+    if (exact_topology_matches > 1) return 29;
     auto* selected_device = exact_topology_matches == 1
-        ? exact_topology_device : scoped_matches == 1 ? scoped_device : nullptr;
+        ? exact_topology_device : scoped_matches == 1 ? scoped_device :
+        restore_candidates == 1 ? restore_candidate : nullptr;
     if (!selected_device) {
         if (!saw_apple) return 26;
         if (!expected_topology_scope.empty() && !saw_topology) return 27;
@@ -329,15 +355,23 @@ int wmain(int argc, wchar_t** argv) {
     auto* handle = usb_open(selected_device);
     if (!handle) return 30;
 
-    if (selected_device->descriptor.iSerialNumber != 0) {
-        char serial[256]{};
-        const int serial_length = usb_get_string_simple(handle,
+    // Synthetic filter slots can be reused after re-enumeration. Topology is
+    // only a way to choose a handle; a fresh, readable serial must authorize
+    // every operation on it, even when exactly one candidate is present.
+    char serial[256]{};
+    const int serial_length = selected_device->descriptor.iSerialNumber == 0
+        ? 0 : usb_get_string_simple(handle,
             selected_device->descriptor.iSerialNumber, serial, sizeof(serial));
-        if (serial_length > 0 && normalize(std::string_view(serial,
-                static_cast<std::size_t>(serial_length))) != expected_serial) {
-            usb_close(handle);
-            return 28;
-        }
+    if (serial_length <= 0 || serial_length > static_cast<int>(sizeof(serial))) {
+        usb_close(handle);
+        std::cerr << "identity_unverified reason=serial_unreadable\n";
+        return 34;
+    }
+    if (normalize(std::string_view(serial,
+            static_cast<std::size_t>(serial_length))) != expected_serial) {
+        usb_close(handle);
+        std::cerr << "identity_unverified reason=serial_mismatch\n";
+        return 28;
     }
 
     char active_value{};
@@ -348,6 +382,12 @@ int wmain(int argc, wchar_t** argv) {
     }
     const auto active_configuration =
         static_cast<std::uint8_t>(active_value);
+    if (operation == L"inspect") {
+        std::cout << "identity_verified=true active_configuration="
+                  << static_cast<unsigned>(active_configuration) << '\n';
+        usb_close(handle);
+        return 0;
+    }
     if (operation == L"activate" &&
         active_configuration == expected_configuration) {
         usb_close(handle);

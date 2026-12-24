@@ -1,5 +1,736 @@
 # 更新日志
 
+## 1.1.2（2026-11-07）
+
+### 🐛 修复：AirPlay 应答已发出、iPhone 仍搜不到（2026-12-09）
+
+真机诊断：宣告 18/18 成功、`_airplay` 查询 8/8 已答、A 记录=192.168.3.82、
+查询来源 192.168.3.168（iPhone）——发现层完全通。按 `OhosMdnsResponder.cpp`
+自己的判读规则，这就把故障锁在**应答内容**上。
+
+对照能工作的参照物（上游 Windows `DnsSdAdvertisementPolicy.h`、UxPlay 的
+`lib/dnssd.c`）发现本工程 `_airplay._tcp` 的 TXT 少了两项：`pw=false`
+与 `pi=2e388006-13ba-4041-9a67-25dd4a43d536`；`_raop._tcp` 少了 `rhd`。
+本工程此前是照搬 RPiPlay 的精简 TXT，而上游 Windows 与 UxPlay 都已补齐。
+
+- `third_party/airplayserver/dnssd_ohos.c`（平台侧新增文件）
+  · `_airplay` 增 `pw=false` + `pi`（与上游/UxPlay 同值）。
+  · `_raop` 增 `rhd=5.6.0.0`。
+- `ohos/OhosMdnsResponder.cpp`：「已公告服务」诊断行增 `keys=...`，
+  把每条服务 TXT 的键名摊出来。下次截图一眼可分辨「字段没编码进去」与
+  「iPhone 不认字段值」。
+- 未改 vendored 的 `lib/lib/*`。若补齐后仍不显示，下一步才需要让
+  `/info` 与 TXT 用同一把 Ed25519 公钥（`pk`）——那要改 vendored 库，
+  需单独确认。
+
+### 🐛 修复：读不到设备信息（名称 / 型号 / 系统版本恒为空）（2026-11-18）
+
+用户反馈「读取不到设备信息了」：设备清单里 `名称=— 型号=— 系统=iOS`（空），
+插线、弹窗、信任都正常，就是这台 iPhone 的信息读不出来。
+
+**根因链（三处叠加，缺一不可）**
+
+1. **协议形状换了，但没验证过**：2026-11-11 的提速把元数据探测从
+   「逐个带 Key 的 `GetValue`」改成「不带 Key 的整字典 `GetValue`」
+   （libimobiledevice `lockdownd_get_value(NULL,NULL)` 同款），省 3 次 USB 往返。
+   但整字典请求**从未在本工程真机验证过** —— CHANGELOG 2026-11-10 逐字记着
+   当时的取舍理由：「带 Key 的 GetValue 在本工程**已验证可用**
+   （`DevicePublicKey`、`ProductVersion` 都成功），整字典请求没验证过」。
+   真机上整字典请求要么被拒、要么回的 `Value` 不是字典、要么超时 ——
+   三种情况都让 probe 直接 return，设备信息永远停在「—」。
+2. **探测被「配对成功」锁死**：探测的唯一入口挂在 `run_device_trust()` 的
+   Pair 成功分支末尾，而 2026-11-12 的 `paired` 早退门控
+   （`OhosDeviceManager.cpp::maybe_start_pairing` 与
+   `napi_bridge.cpp::JsPairViaUsbFd`）让「配对成功 ⇒ 不再发起配对」。
+   ⇒ **配对成功一次 ⇒ 探测永远不会再跑**。即使第一次探测失败，也没有任何
+   重试机会。
+3. **`metadataProbed` 语义写反了**：原语义是「**试过了**」，一次失败就把
+   后续所有重试堵死；而且判据用的是 `DeviceName` —— 它属受保护域
+   （需 `StartSession`+SSL，本工程未实现），永远读不到，等于每轮心跳
+   都白探一次。
+4. **preflight 已读到的版本号被扔掉**：`GetValue("ProductVersion")` 是
+   **已验证可用**的（真机日志一直能读对 iOS 版本），但它的值原先只用来
+   选签名算法，用完就扔 ⇒ 「系统=iOS …」这一项零成本可得，却一直为空。
+
+**修复**
+
+- `OhosPairing.cpp::probe_lockdown_metadata()`：**主路径改回逐个带 Key**
+  （`ProductType` → `ProductVersion` → `DeviceClass` → `DeviceName`，
+  `DeviceName` 放最后 —— 它被拒后设备可能关连接，放前面会把已读到的值
+  一起赔掉）。每个字段用**独立 buffer**，短超时留下的迟到残帧随函数返回
+  销毁，不污染后续请求（真机「配不上、投不了屏」就栽在共用 buffer 上）。
+  整字典请求**降级成兜底**：单键没拿到型号时再试一次，`Value` 是字典就用
+  —— 两种协议形状都覆盖，把「赌哪一种能通」变成「总有一种能通」。
+- `OhosPairing.cpp`：preflight 的 `GetValue("ProductVersion")` 结果**直接回填
+  设备注册表**，零额外往返就能显示「系统=iOS x.y」。
+- `OhosPairing.cpp::probe_device_metadata_fd()`（新增）+ `OhosPairing.h`：
+  「已信任但没读到设备信息」的**独立补探通道**。走**独立的** mux 实例
+  （不复用配对那条隧道 —— 复用会让两条请求互相偷报文），已被探测占用 /
+  fd 配对在跑时让路，同一时刻只允许一轮。
+- `OhosUsbDiagnostics.h`：`metadataProbed` 语义改为「**已经拿到过型号**」
+  （不再是「试过了」），新增 `metadataAttempts` 计数与
+  `MaxMetadataAttempts = 8` 封顶 —— **失败允许重试**，又不无限刷 USB 往返。
+  `set_device_metadata()` 改为「空串 = 不覆盖」，支持分多次逐字段回填。
+- `napi_bridge.cpp::JsPairViaUsbFd()`：`paired == true` 时不再无条件早退 ——
+  若 `metadataProbed == false`，起后台线程调 `probe_device_metadata_fd(fd)`，
+  打破「配对成功 ⇒ 永不再探测」的闭环。
+
+**预期**：型号（`ProductType`）、系统版本（`ProductVersion`）、设备类
+（`DeviceClass`）属公开域，未配对也能读到；**名称（`DeviceName`）属受保护域**，
+需要 `StartSession`+SSL，本工程未实现 ⇒ 大概率仍显示「—」（不拿 UDID
+冒充设备名）。真机跑一次，从诊断行 `设备元数据探测(第 N 轮)：…` 确认每个
+字段是「可读」还是「被拒（原因）」。
+
+### 🐛 修复：配对循环刷屏挤掉采集日志（2026-11-12）
+
+真机 06:51 / 06:57 两张截图对比：折叠计数 115 → 166，驱动 `onConnect`
+`06:50:53` → `06:56:06`，设备在反复重连；配对流程一轮接一轮，但**诊断里
+始终没有任何采集链路日志**（0x52 / 采集端点 / 进入采集配置）。
+
+原因：`ohos_usb_diag` 的 tail 只留 60 条，去重只折叠「最近 16 条内的重复行」，
+而两条配对路径每轮各写十几条，几十秒就把窗口填满，把点「开始投屏」后
+产生的采集日志挤出窗口 —— 排查时看不到任何采集侧证据。
+
+修复（两处，已配对即静默）：
+- `OhosDeviceManager.cpp::maybe_start_pairing()`：注册表 `paired=true` 时
+  直接返回，不再发起 DDK 自动配对。此前设备重连会让 `deviceId` 变化，
+  `pairing_attempted` 的按-id 去重失效，而 DDK claim 恒定 27400002 必然失败。
+- `napi_bridge.cpp::JsPairViaUsbFd()`：登记 fd **之后**，若 `paired=true`
+  则不再起后台配对线程（fd 仍登记好供采集侧使用），并复位
+  `fd_pairing_in_flight`。
+
+换设备由 `set_udid` 清 `paired`，新机照常发起配对。配对记录按 UDID 持久化，
+设备重连无需重新弹窗。
+
+### 🔧 SDK 兼容：`OH_NativeBuffer_Config.size`（2026-11-12）
+
+用户合并改动后 `OhosVideoDecoder.cpp` 新增的「6.3-3A」校验用了
+`config.size`（物理容量）约束 native stride 读取上界；本机 SDK 的
+`OH_NativeBuffer_Config` 只有 `width/height/format/usage/stride`，
+且 `native_buffer.h` 无任何容量 API ⇒ `assembleHap` 编译失败。
+
+修复：加 SFINAE helper `native_buffer_capacity(config, 0)`，有 `size`
+成员则取、无则返回 0；调用点改用 `config_size`。返回 0 时走原本写好的
+「API 不支持 → 记录诊断并放行」分支，**不删 6.3-3A 逻辑**。
+（`if constexpr(requires…)` 在非模板上下文里丢弃分支仍会被语义检查，
+不能用于此兼容。）
+
+注意：本机 SDK 上该容量校验退化为「不校验」，仅保留
+`stride <= 4*width` 野值防护；在带 `size` 成员的较新 SDK 上完整生效。
+
+### 🐛 修复：短超时导致 lockdown 响应错位（配不上、投不了屏）+ 插线即时弹窗（2026-11-11）
+
+**回应两个真机反馈**：「还是不能投屏」与「插线就有弹窗」。
+
+**问题一：协议错位（很可能就是「还是不能投屏」的直接原因）**
+上一轮为提速给元数据探测加了 800ms 短超时，但 `lockdown_exchange()` 超时
+返回时 **`buffer` 里会残留半帧 / 迟到响应**；下一个请求
+（`ProductVersion` / `WiFiAddress` / `Pair`）的 `take_lockdown_frame` 会把
+它误当成自己的响应 → 整条 preflight 与 Pair 错位 → 配对失败。
+
+修复（`OhosPairing.cpp`）：
+- `lockdown_exchange()` **每次请求开头 `buffer.clear()`**，通用防御所有调用点；
+- `probe_lockdown_metadata()` 改用**独立局部 buffer**（超时残留随函数返回销毁），
+  并从 preflight **移到配对成功之后** —— 既少一个「插线 → 弹窗」关键路径上的
+  往返，也彻底隔离污染。元数据仍会在配对完成后读到并回填设备列表。
+
+**问题二：插线后弹窗慢**
+零 USB 插入事件监听，全靠 500ms 心跳 × 4 = **2 秒**才 `refresh()` 一次；
+且 `USB_FD_RETRY_MS=25000`，插线瞬间第一次尝试若失败（设备尚未就绪）要
+白等 **25 秒**。
+
+修复：
+- `UsbManagerHost.ets` 新增 `detect_apple_device_now()`：只读 `getDevices()`，
+  不授权、不连设备、不弹窗。
+- `Index.ets` 在 **500ms 心跳**里调用，检测到 Apple 设备「从无到有」时清掉
+  冷却并立刻 `attempt_usb_fd_channel()`；`refresh()` 里 2 秒那次保留作兜底，
+  两者由 `usbFdAttemptBusy` / `usbFdRetryAt` / native `fd_pairing_in_flight`
+  去重，不会叠开。
+- `USB_FD_RETRY_MS` 25000 → **4000**（原「怕诊断被冲掉」的理由已由重复折叠
+  机制解决；4 秒足够设备就绪）。授权被拒仍用 `USB_FD_RETRY_DENIED_MS=60000`。
+- `DEVICE_POLL_TICKS` / 500ms 心跳周期不变，避免 `refresh()` 里的 DDK 枚举
+  变成 2Hz 重负载。
+
+净效果：插线到发出首个 Pair 从「最多 2 秒 + 25 秒冷却」降到「≤500ms，
+失败 4 秒后重试」；同时消除配对协议错位。
+
+### ⚡ 性能：缩短「插线 → 信任弹窗」链路（2026-11-11）
+
+用户反馈「读取设备信息和发送信任弹窗太慢」。实测串行链路：
+`open_port` → `QueryType` → `GetValue(DevicePublicKey)` →
+**元数据探测 4 次 GetValue** → `GetValue(ProductVersion)` →
+`GetValue(WiFiAddress)` → **2 次 RSA-2048 生成 + 证书签发** →
+`SetValue(UntrustedHostBUID)` → `Pair`。共 **9 次 USB 往返 + 2 次 RSA 生成**，
+且心跳每 2 秒发起一轮配对，未命中缓存时每轮重来。
+
+三处优化（全部在 `OhosPairing.cpp`）：
+
+1. **元数据探测 4 次往返 → 1 次**：改用不带 Key 的 `GetValue` 取整字典
+   （libimobiledevice 的 `lockdownd_get_value(NULL,NULL)` 同款），一次拿
+   `ProductType/ProductVersion/DeviceClass/DeviceName`。删除
+   `read_lockdown_value()`。
+2. **只探测一次**：`metadataProbed` 门控，换设备由 `set_udid` 自动清空。
+   后续轮次 0 次额外往返。
+3. **配对材料进程级缓存**：以 `device_public_key` 原文为键缓存
+   `PairingMaterial` + 三张证书，跳过 `generate_pairing_material` 的
+   2 次 RSA-2048 `Generate` 与 `issue_pairing_certificates`；占位证书不缓存。
+
+配套：`lockdown_exchange()` 增加可选 `timeout_ms`（默认 5000，其余调用点
+行为不变）。元数据探测传 **800ms** —— 整字典请求未在真机验证过，若设备
+不答复，不能让它拖满 5 秒才放弃，那样反而比逐个探测更慢。
+
+**不动** `PairRetryInterval=1200ms`：这是用户点「信任」后的轮询节奏
+（iosctl 1.2s / pymobiledevice3 1s），再快会刷设备，且不影响弹窗出现时间。
+`WiFiAddress` 必须在 Pair 之前取（iOS 7 之后再取会失败并重连），保留。
+
+净效果：首次配对少 3 次往返 + 2 次 RSA 生成；后续轮次少 4 次往返 + 全部 RSA。
+
+### 🔍 新增：lockdown 元数据只读探测（设备名称 / 型号 / 系统版本，2026-11-10）
+
+用户发现真机日志里 `GetValue(ProductVersion)` 读对了 iOS 版本号，但设备列表
+`【设备清单】` 仍是 `名称=UDID / 型号=— / 系统=iOS`（空）。查下来是：
+`DeviceRecord` 有 `name / product_type / os_version` 字段，`OhosCoreApi.cpp:150-152`
+也已经在把它们拷进 `DeviceInfo`，**只是 `DeviceManager::refresh()` 从未填值**，
+`:212` 还留着「Lockdown 元数据尚未实现」的旧文案。
+
+实现（一次只读探测，不改设备状态、不影响配对）：
+
+- `OhosPairing.cpp`：配对流程在「lockdownd 应答正常」后调用
+  `probe_lockdown_metadata()`，用**逐个带 Key 的 `GetValue`** 依次问
+  `ProductType` / `ProductVersion` / `DeviceClass` / `DeviceName`。
+  选逐个而不是「不带 Key 的整字典」请求，是因为带 Key 的 GetValue 在本工程
+  已验证可用（`DevicePublicKey`、`ProductVersion` 都成功），整字典请求没验证过；
+  逐个问还能精确报告每个字段「可读」还是「被拒」。把最可能失败的
+  `DeviceName` 放最后，避免它被拒后设备关闭连接导致前面的值也拿不到。
+- `OhosUsbDiagnostics.h`：注册表 `Snapshot` 加 `deviceName / productType /
+  osVersion / deviceClass / metadataProbed` 与 `set_device_metadata()`；
+  换设备自动清空。
+- `OhosDeviceManager.cpp::refresh()`：按**归一化 UDID 匹配**把探测结果回填到
+  `DeviceRecord`，避免把 A 机的名字串给 B 机；界面 `【设备清单】` 与主界面
+  设备卡片会显示真实值（`developer_device_lines()` 本来就显示这三个字段）。
+- 每一步写进原生诊断：`设备元数据探测：型号=…(可读) 系统=…(可读) 名称=…(不可读)`。
+
+**预期与边界**：`ProductType` / `ProductVersion` / `DeviceClass` 属公开域，
+未配对也能读到 —— 型号应该能读出来。`DeviceName` 属受保护域，需要
+`StartSession` + SSL 会话（响应带 `EnableSessionSSL`），本工程没有这层封装，
+**大概率读不到**；读不到时保持空串、界面显示「—」，不拿 UDID 冒充设备名。
+真机跑一次即可从诊断行确认「能不能读」以及被拒的具体原因。
+
+### ♻️ 结构性改造：采集链路绕开 USB DDK claim，降级到 fd/usbfs（2026-11-09）
+
+**背景**：真机日志证明 fd 通道全链路可用 —— `lockdown GetValue(ProductVersion)`
+读对 iOS 版本（`OhosPairing.cpp:471-484`）、`usbmux 握手完成（协议 v2.0）`、
+`iPhone 已接受配对（本机已被信任）`、`配对记录已保存`。但采集始终起不来：
+`OH_Usb_ClaimInterface` 恒定返回 **27400002**（`USB_DDK_INVALID_OPERATION`，
+调用方不在 DriverExtensionAbility 生命周期内），且采集的**控制面
+（`enable_quicktime_configuration` 发 0x52）与数据面（`open_quicktime` 开
+bulk 端点）都绑死在这个 claim 上**。这就是「已信任但不能投屏」的最终根因：
+配对与采集互不共享通道。
+
+**为什么 Core 一行不用改**：`QtUsbTransport.h` 把 `libusb_context` /
+`libusb_device_handle` 做成不透明指针，`CaptureSession` 通过
+`CaptureConnection` 纯虚适配层调用；全部实现本来就在 `ohos/OhosUsbTransport.cpp`。
+
+**阶段 a — 0x52 探针（同时也是真实路径兜底）**：
+
+- `OhosUsbDiagnostics.h`：注册表 `Snapshot` 加 `usbFsFd`，`set_usb_fd` /
+  `get_usb_fd`；换设备自动作废。`summary()` 输出 `usbfsFd=…`
+- `napi_bridge.cpp::JsPairViaUsbFd`：探活通过后登记 fd；探活失败置 -1
+  （native **不接管所有权、不 close**）
+- `OhosUsbFdDevice.h/.cpp`：新增 `OhosUsbFdQuickTimeInfo`、
+  `discover_usb_fd_quicktime()`（精确匹配 class 0xFF + subclass **0x2A**，
+  遍历所有 altsetting、IN/OUT 包长分存；区别于 usbmux 的 OR 口径）、
+  `send_usb_fd_quicktime_enable()`（发 `0x40/0x52 wIndex=2`）
+- `OhosUsbTransport.cpp::enable_quicktime_configuration()`：DDK claim 失败时
+  先扫一次 0x2A 基线、再用 fd 发 0x52、逐步写进诊断，然后照常交给
+  `wait_for_quicktime_configuration` 判定重枚举结果
+
+**阶段 b — 数据面 fd 后端（与 DDK 并存、自动降级）**：
+
+- `OhosDeviceState` 加 `use_fd / fd / fd_packet_size`
+- `open_quicktime()`：claim 失败 → 用已由 DDK 枚举填好的
+  `quicktime_endpoints` 走 fd：`set_interface(alt)` + `clear_halt(in/out)`，
+  **不创建 memmap、不 claim、不 close fd**
+- `read()`：fd 分支按 `bulk_in_packet_size` 分块请求（URB 超时会 kill 并
+  丢弃已收数据，不能沿用 DDK 的 1 MiB 语义）
+- `write()`：短写检测 + 整数倍包长补 ZLP（照 `OhosUsbMux::write_bulk`）
+- `clear_halt` / `recover_handshake` / `request_normal_configuration` /
+  `close` 全部按 `use_fd` 分派；`close()` 绝不 close fd
+- `wait_for_quicktime_configuration()`：DDK claim 失败时改用 fd
+  `set_configuration()`（标准 device 请求，免认领）；0x52 会让设备重连、
+  旧 fd 失效，故每轮重新探活，等心跳重开并登记新 fd
+
+**零回归设计**：DDK claim 成功时所有分支行为逐字不变，只有失败才降级。
+
+**已知未验证风险（本机 `hdc list targets` 为空，未实装）**：
+① `USBDEVFS_CONTROL` 写方向是否在 SELinux 白名单内（读方向已验证）；
+② 0x52 后设备重连导致 fd 失效，依赖 ArkTS 心跳重开并在 8 秒轮询窗口内
+重新登记；③ 采集与 usbmux/AFC 若共用同一 fd，`REAPURBNDELAY` 可能互窃
+URB 完成事件（建议后续改独立 fd 或加 per-fd 串行锁）；④ `27400002` 的根因
+若能用正确的 DDK 调用上下文解决，整套 fd 降级即为可选优化而非必需。
+
+### 🐛 修复：开发者详细信息被重复诊断刷屏（2026-11-09）
+
+真机截图显示独立窗口被上百行重复日志淹没，结构化五段被挤到屏幕外。根因是
+`OhosUsbDiagnostics.h::note()` 不去重、`UsbDiagCapacity` 只有 60 条，而
+`QtUsbContext::enumerate()` 每轮轮询固定写三条（`OH_Usb_ClaimInterface 失败` /
+`序列号由 fd 通道 UDID 兜底` / `DDK 枚举结果：Apple 设备 1 台`），2 秒一轮，
+几十轮就把窗口占满，把配对成败、`认领候选失败` 这些真正决定成败的事件挤出。
+
+修复：`note()` 增加 `UsbDiagDedupWindow = 16`，折叠「最近 16 条内出现过完全相同
+的一行」并累计次数；`tail()` 末尾如实加「（另有 N 条重复诊断已折叠）」，
+`clear()` 重置计数。不假装没发生、不丢信息，且只动诊断旁路、不影响产品行为。
+这是上一轮加枚举诊断时引入的回归。
+
+`assembleHap BUILD SUCCESSFUL`，HAP 内 `libim_core.so` 含折叠提示串。
+**本机无设备，未实装验证。**
+
+### 🐛 修复：CaptureStatus struct_size 漏填导致采集状态恒为 -1（2026-11-09）
+
+独立窗口真机复验时，浮层「最近原生错误」暴露出一直被遮住的硬错误：
+`CaptureStatus 结构版本不匹配`。根因在 NAPI 桥：
+
+- `napi_bridge.cpp::JsGetCaptureStatus` 用 `CaptureStatus status{}` 零初始化后
+  直接调 `im_get_capture_status(&status)`，**漏设 `struct_size`**，而 C ABI 第一行
+  就是 `status->struct_size != sizeof(CaptureStatus)` 的版本校验
+  （`OhosCoreApi.cpp:457`）。对照 `JsGetEnvironment:351`、
+  `JsStartCaptureWithOptions:475`、`JsGetReverseControlStatus:1111` 都填了，
+  4 个零初始化结构里唯独这一个漏。
+- 于是**每轮** `getCaptureStatus()` 都返回 `InvalidArgument`，NAPI 如实给
+  `{state:-1}`。连带后果：`has_capture_session()`（`Index.ets:2341`）恒 false
+  ⇒ 开始/停止按钮不切换、状态跃迁 `poll_status:1992` 直接 return、
+  预览/托盘/解码器分支全判「无会话」；`lastError()` 被每轮轮询刷成这句，
+  盖掉「开始投屏失败」的真实原因；浮层 `等待设备(-1)`、读数全 `—`、
+  `界面提示：未发现设备` 四个现象同源。
+
+修复：`JsGetCaptureStatus` 补 `status.struct_size = sizeof(CaptureStatus)`。
+成功路径 `OhosCoreApi.cpp:497` 会 `last_error.clear()`，`lastError()` 不再被刷屏。
+
+顺带修一处诊断截断：`im_usb_diagnostics()`（`OhosUsbTransport.cpp:1102`）
+返回前剔除嵌入的 `\0`。`JsUsbDiagnostics` 用 `NAPI_AUTO_LENGTH`（= strlen）
+建串，USB string descriptor / 各处 note 夹带的任一 NUL 都会把后半段整段吞掉 ——
+真机「身份：」只剩 `设备注册表：UDID=…`，来源/已信任/DDK可见/deviceId/QuickTime
+全看不见。此前只清了 `set_udid` 的**尾部** NUL，嵌入的没管，这里做统一兜底。
+
+改动落在 `napi_bridge.cpp` 与 `OhosUsbTransport.cpp` 两个文件，不改版本号。
+**本机无设备，未实装验证，需真机复验。**
+
+### ♻️ 修正：两个窗口改为独立 UIAbility，可脱离主窗口（2026-11-09）
+
+用户纠正：「不是弹窗，是正常的窗口，可以独立于主窗口的，参考投屏的独立窗口」。
+上一版用 `SubWindowHost.open` 建的是**子窗口**（且 `modal: true`），生命周期挂在
+主窗口上 —— 主窗口最小化/切后台就跟着不显示，这不算独立窗口。照
+`StandalonePreviewAbility` 的同一套机制改造：
+
+- 新增 `entryability/DeviceTrustAbility.ets` / `DeveloperDetailsAbility.ets`
+  两个专属 UIAbility：`onWindowStageCreate` 里 `loadContent` + `resizeAsync`
+  设初始尺寸；**刻意不声明 `process`**，跑默认进程以便与主窗口共享 AppStorage
+  （信任答案回传、诊断文本实时刷新都靠它）。
+- `module.json5` 注册两个 ability（`supportWindowMode: ["floating"]`、
+  `launchType: "singleton"`、`excludeFromMissions: false` ⇒ 任务栏独立入口），
+  `string.json` 补 4 条 desc/label，`WindowServices.ets` 补 4 个页面/Ability 常量。
+- `open_device_trust()` / `open_developer_details()` 从 `SubWindowHost.open` 改成
+  `UIAbilityContext.startAbility(want)`；失败写 `SUBWINDOW_ERROR_KEY`，让主窗口
+  轮询显示原因而不是只留在 hilog。
+- 两个页面去掉 `SubWindowShell`（那是子窗口的自绘标题栏 + `findWindow` 关闭），
+  改成正常窗口布局；关闭走 `terminateSelf()`，系统三键负责关窗。信任窗口保留
+  原版橙卡 / 蓝主按钮 / 描边次按钮 / 红色「尚未处理」/ 右上 × 的布局。
+- 浮层标题栏入口、`start()` 失败自动拉起、`@Watch` 答案回传均不变。
+
+不改版本号（仍为 `1.1.2` / `1001002`）。本机无设备，未实装验证。
+
+### ✨ 新增：确认设备信任状态弹窗 + 开发者详细信息独立窗口（2026-11-09）
+
+按 Windows 原版 `DriverInstaller/Windows/DeviceTrustWindow.xaml` 的布局补上此前
+缺失的人工确认闸门，并把开发者详细信息从小浮层升级成可独立放大查看：
+
+- `DeviceTrustWindow.ets`（新建）：橙色提示卡「请解锁 iPhone 或 iPad，并查看
+  设备屏幕」+「设备上出现了什么情况？」+ 蓝色主按钮「出现了提示，我已点击信任」
+  + 描边次按钮「没有出现提示（此前已信任此电脑）」+ 右下红色「尚未处理」+ 右上 ×。
+  文案按鸿蒙语境改写（USB 驱动扩展绑定后的重新识别），配色用工程语义色。
+  触发：点「开始投屏」失败时自动弹出（窗口已开则前置，不堆叠），浮层标题栏也有
+  「信任」入口。用户回答写进 AppStorage，主窗口 `@Watch` 消费后立刻 `refresh()`
+  重新枚举设备。
+- `DeveloperDetailsWindow.ets`（新建）：820×640 可缩放独立窗口，`@StorageLink`
+  实时读主窗口 `poll_status()` 写出的同一份文本，完整展示五段诊断，不挡预览。
+- `Index.ets`：浮层由 `370×260` 拉长到 `430×380`；标题栏加「独立窗口 / 信任 /
+  收起」三个入口（点击只挂在各自 Text 上，避免点按钮时误折叠）。
+- `main_pages.json`：注册两个新页面。
+
+不改版本号（仍为 `1.1.2` / `1001002`）。本机无设备，未实装验证。
+
+### 🐛 修复：开始投屏卡在 target_not_openable（can_open 语义偏差，2026-11-09）
+
+真机复验（22:15）：重复设备已消失（1 个来源、UDID 唯一），注册表身份行出现，
+点「开始投屏」后浮层给出决定性错误：
+
+```
+开始投屏失败：libusb sees the iPhone but cannot open it; check the USB
+filter backend; backend_attempts=libusb1:begin;
+```
+
+链路诊断另有 `libusb1:target_not_openable`。
+
+定位：`Core/src/Capture/CaptureSession.cpp:914` 的 preflight 检查
+`if (!device->can_open)`。上游 Core 里 `can_open` 的语义是「设备身份可读、
+可打开」—— `QtUsbTransport.cpp:287` / `LibUsb0Transport.cpp:399` 都是
+`can_open = !serial.empty()`；**只有本移植**把它绑到了
+`OH_Usb_ClaimInterface` 的成败（`OhosUsbTransport.cpp:636/647`）。驱动扩展
+已绑定或 fd 通道占用接口时 claim 失败 ⇒ `can_open=false`，即便上一轮已经用
+注册表 UDID 补好了 `serial`，preflight 仍把设备判成「看得见但打不开」。
+
+修复（`OhosUsbTransport.cpp::enumerate()` 循环末）：统一按上游语义
+`item.can_open = !item.serial.empty()`；claim 失败的事实仍保留在原生诊断里，
+不丢信息。另修三处显示问题：
+
+- `OhosUsbDiagnostics.h::set_udid()`：清掉 USB string descriptor 尾部的 NUL /
+  空白。此前 `im_usb_diagnostics()` 的 `c_str()` 遇到 NUL 被
+  `NAPI_AUTO_LENGTH`（strlen）截断，浮层「身份：」只剩 `UDID=…`。
+- `Index.ets`：采集状态为 -1（未开始）时读数统一显示 `—`，不再出现
+  `undefined×undefined`；采集状态机文案不再重复打印数值。
+
+本机无设备，**未实装验证**。放行后若仍卡在 `OH_Usb_ClaimInterface`，原生诊断
+会给出「启用采集配置失败：认领接口 0 被拒」，届时需改用 fd 通道发 0x52 厂商
+请求绕开 DDK claim。
+不改版本号（仍为 `1.1.2` / `1001002`）。
+
+### 🐛 修复：注册表改造引入的重复设备与拔线残留（2026-11-09）
+
+真机反馈：插线后同一 UDID `000081100001048A11E8401E` 在「投屏来源」出现
+**2 个来源**（一条文案「设备 USB 可见…」、一条「设备已由 fd 通道识别…」），
+拔线后列表仍留设备。两个都是上一节基准记录改造的回归：
+
+- **重复**：`normalize_apple_usb_serial()` 会给 24 位 UDID 在第 8 位插 `-` 并转
+  小写；基准记录却用 fd 通道的**原始 UDID** 当 `std::map` 的 key。DDK 枚举用
+  归一化 serial 去 `find` 查不到，于是又 `emplace` 一条 —— 同一台设备被插成两条。
+  现基准记录也用归一化 UDID 作 key（`record.udid` 仍保留原始值供显示）。
+- **拔线残留**：注册表是进程级缓存、永不自动清除，而基准记录此前无条件放置。
+  现只在 `enumerate_apple_usb_devices()` 确实返回设备时才放；同时枚举为空时调
+  `set_ddk(0, false)` 清掉 `ddkSeen/quicktime`，浮层「身份：」不再显示过期的
+  「DDK可见=是」。
+
+`OhosUsbDiagnostics.h::set_ddk` 语义同步调整：`deviceId == 0` 表示本次没看到
+Apple 设备。另在 `Index.ets::refresh()` 加一道保险：系统 USB 查询成功且可见
+Apple 设备数为 0 时，过滤掉列表里的 USB 项，覆盖「拔线后 DDK 枚举仍有缓存」
+的情况（查询失败时不介入，避免误清正常设备）。
+改动落在 `OhosDeviceManager.cpp`、`OhosUsbDiagnostics.h`、`Index.ets` 三个文件。
+本机无设备，**未实装验证**，需真机复验。
+不改版本号（仍为 `1.1.2` / `1001002`）。
+
+### ♻️ 重构：fd 通道 UDID 升级为统一设备注册表（2026-11-09）
+
+参考 libimobiledevice/usbmuxd 事实标准、iDescriptor 与爱思助手 Linux 版
+（i4Tools 9.03.003）后确认：标准/商业实现都把**用户态 USB 直连读到的 UDID**
+当作设备身份，而不是让「驱动扩展 claim 接口读序列号」决定设备在不在列表里。
+爱思助手 Linux 版自带 `libimobiledevice.so` / `libusbmuxd.so` / `libusb-1.0.so` /
+`libudev.so.1`，走的正是 libusb 用户态直连，等价于本工程的 fd/usbfs 通道。
+
+把上一轮的 `ohos_known_device` 从「一个兜底字符串」升级为**设备注册表**
+（`OhosUsbDiagnostics.h`，header-only，无需改 CMake）：
+
+- `Snapshot { udid, deviceId, paired, quicktime, ddkSeen }`：UDID 由 fd 通道
+  提供（权威身份），DDK 只回填采集侧旁路信息，配对结果单独记。
+- **换设备防护**：`set_udid()` 发现 UDID 变化即清空 deviceId / paired /
+  quicktime / ddkSeen，防止把上一台设备的身份串到新设备。
+
+各模块读写分工：
+
+- `OhosUsbMux.cpp`：`connect_fd` 读到 serial → `set_udid`（fd 权威来源）。
+- `OhosPairing.cpp`：「iPhone 已信任本机」→ `set_paired(true)`。
+- `OhosUsbTransport.cpp`：单台 Apple 设备 → `set_ddk(deviceId, quicktime)`；
+  DDK 读不到 serial 时才用注册表 UDID 兜底；`im_usb_diagnostics()` 首行输出
+  注册表摘要。
+- `OhosDeviceManager.cpp`：**先按注册表 UDID 放一条基准记录**，DDK 枚举结果
+  只做合并、不再决定设备「在不在」，列表不再被枚举抖动清零。
+- `OhosIosAfc.cpp`：不改 —— 本来就走 fd 通道、`udid_ = mux_->fd_serial()`，
+  已是同一身份来源。
+- `Index.ets`：浮层「连接链路」首行显示注册表摘要（UDID / 已信任 / DDK 可见 /
+  deviceId / QuickTime）。
+
+效果：基准记录按 `paired / quicktime` 给出准确状态文案；采集
+`select_apple_usb_device` 拿到与列表一致的 UDID，可走 serial 精确匹配（优先于
+topology 回退）。正常路径不变：DDK 能读到 serial 时不启用兜底；多设备不回填
+deviceId / UDID，避免错配。
+
+本机 `hdc list targets` 为空，**未做实装验证**，需真机复验。
+不改版本号（仍为 `1.1.2` / `1001002`）。
+
+### 🐛 修复：「已信任」却 0 个来源（设备列表为空，2026-11-08）
+
+真机开发者详细信息浮层回报：`DDK 原始读数：init=0 设备总数=1 Apple=1
+config可读=是(结果=0 索引=0)`、`驱动扩展 已拉起=是 已绑定=是`、
+`fd 通道定位完成：UDID=000081100001048A11E8401E`、`iPhone 已信任本机`，
+但界面恒为「0 个来源 / 未选择设备 / 等待设备连接」，采集状态机空闲、会话=无，
+点开始投屏无从下手。
+
+**推翻上一轮假设**：`OH_Usb_GetConfigDescriptor` 在真机可读（结果=0），采集链路
+的 DDK 前置条件其实都满足；断点在更前面一步 —— 设备根本没进 `this.devices`。
+
+根因（代码级）：
+
+- 设备列表走 `QtUsbContext::enumerate()`（`OhosUsbTransport.cpp:626`），读序列号
+  必须先 `OH_Usb_ClaimInterface`。驱动扩展已绑定、fd 通道已开通道时 claim 可能
+  失败，`serial` 为空；
+- `OhosDeviceManager.cpp:218` 的 `if (serial.empty()) continue;` 把该设备**丢弃**；
+- 环境探测 / 系统 USB / fd 配对这三条「绿」指标都不读序列号，所以全绿并不代表
+  列表能填出设备；
+- fd 通道通过 usbfs 控制读拿到的完整 UDID 此前只用于 `pairing_store::save_record`，
+  从不回流到设备列表；配对成功也不触发重新枚举。
+
+修复（4 个 C++ 文件 + 1 个 ArkTS 文件）：
+
+- `OhosUsbDiagnostics.h` 新增进程级 `ohos_known_device` 缓存（header-only，无需改
+  CMake）：保存「最近一次 fd 通道读到的 UDID」；`OhosUsbMux.cpp` 在 `connect_fd`
+  读到 serial 时写入。
+- `OhosUsbTransport.cpp::enumerate()`：仅在「恰好 1 台 Apple 设备且 serial 为空」
+  时用该 UDID 兜底填入 `serial`（多设备不兜底，避免身份串台）；会话无效、
+  `GetDevices` 失败、claim 失败、枚举汇总全部写进原生诊断。
+- `OhosDeviceManager.cpp::refresh()`：枚举返回空且列表本就为空时，用同一 UDID
+  兜底构造一条 `DeviceRecord`，让已信任设备至少能出现在列表里。
+- `Index.ets`：删掉误导性的「需要启动 Apple 设备服务并连接 iPhone 或 iPad」
+  （鸿蒙根本没有这个服务，是上游 WPF 逐字搬来的），改为如实区分「看得到但
+  枚举不到 / 真的没插线」；浮层补 `lastError()`，越界采集状态（-1）的显示口径
+  对齐 `decode_status_text()`。
+
+正常路径行为不变：DDK 能读到序列号时不启用任何兜底。若真机仍不能投屏，新增的
+「DDK 枚举结果：Apple 设备 N 台，序列号有效 M 台」「OH_Usb_ClaimInterface 失败」
+「设备列表：DDK 枚举为空」等诊断行会直接指出卡点。
+本机 `hdc list targets` 为空，**未做实装验证**，需真机复验。
+不改版本号（仍为 `1.1.2` / `1001002`）。
+
+### 🐛 修复：插线后 SIGSEGV（USB DDK 描述符路径，2026-11-08）
+
+真机（MatePad Edge / HarmonyOS 7.0.0.111）报
+`SIGSEGV(SEGV_MAPERR)@0x006b47bd90d60694`，故障线程为主线程，触发条件是插线。
+本机 hdc 无设备、未拿到 cppcrash 完整堆栈，故按代码路径**加固**而非宣称确诊。
+
+背景：ACL 放行前 `OH_Usb_Init()` 返回 201 直接短路，USB DDK 的深层枚举/描述符
+代码在真机上**从未被执行过**；ACL 放行后插线第一次走到这些路径就暴露问题。
+
+加固两类野指针风险（4 个文件）：
+
+- `OhosUsbTransport.cpp` / `OhosUsbMux.cpp`：遍历配置描述符时直接索引 SDK 填充的
+  裸指针 `config->interface` / `interface.altsetting` / `descriptor.endPoint`，
+  零校验。现逐层判 nullptr + 计数上限（接口≤32 / altsetting≤32 / 端点≤16），
+  异常时记一条诊断。
+- `OhosEnvironmentProbe.cpp` / 上述两文件：`OH_Usb_GetConfigDescriptor` **失败时
+  仍 `OH_Usb_FreeConfigDescriptor(config)`**。真机日志出现过该调用返回 -1；
+  失败时出参不可信，free 它就是野指针释放。现统一只认「返回码成功 + 出参非空」，
+  失败分支不碰出参。
+
+正常路径行为不变；最坏情况降级为「读不到配置/端点」，不再杀进程。
+若加固后仍崩，需要 cppcrash 完整堆栈才能继续定位。
+
+### ✨ 新增：开发者模式下主界面常驻「开发者详细信息」（2026-11-08）
+
+此前开发者模式（关于页连点版本号 7 次开启）的有线链路诊断**只挂在「等待设备连接」
+空状态**里：设备一连上（走 `preview_ready_to_mirror`）或开始投屏，整段诊断就从界面
+消失 —— 恰恰漏掉了最需要看链路状态的时刻。
+
+现在把诊断抽成 `Index.ets` 预览区右下角的**可折叠浮层**，`devMode` 时常驻，
+等待设备 / 已连接 / 投屏中 / 独立预览窗口占位四种状态都可见。内容三段：
+
+- **设备**：UDID、名称、型号、系统、连接状态、通道（USB 有线 / AirPlay 无线）、投屏状态
+- **投屏**：解码器状态、分辨率、帧率、延迟、音频、目标分辨率/帧率、核心 API 版本
+- **链路诊断**：原生、系统 USB、fd 通道、USB 权限、环境诊断、驱动绑定、USB 驱动、窗口错误
+  （原空状态那 8 条，有内容才显示）
+
+浮层默认展开、点标题可收起；空白区域用 `HitTestMode.Transparent` 放行给下层画布，
+不抢反向控制的输入事件。同步更新 `Index.ets` / `AboutWindow.ets` 的 devMode 注释
+（含「非持久化」这一过时说法 —— 2026-10-31 起已持久化）。
+
+不改版本号（仍为 `1.1.2` / `1001002`）。
+
+### ✨ 扩展：开发者详细信息补齐「连接」链路详情（2026-11-08）
+
+在上面浮层的基础上，把原三段（设备 / 投屏 / 链路诊断）扩成五段，把「iPhone 已信任
+却仍不能投屏」所需的连接侧读数按排查顺序摊开：
+
+- **设备清单**：逐台列出 `DeviceInfo` 全字段（UDID / 名称 / 型号 / 系统 / state /
+  connectionType / usbConnected / deviceId / muxPort / 状态文案），外加选中项、
+  当前通道（USB 有线 / AirPlay 无线）与 `usbMode`。
+- **连接链路（六道闸门）**：配对提示 → ① 系统 USB 查询成败与 Apple 设备数 →
+  ② DDK 权限查询与授予 → ③ 驱动扩展拉起与绑定 → ④ 环境探测 status 与 DDK 可见
+  Apple 数 → ⑤ fd 备用通道在飞状态与剩余冷却 → ⑥ 采集状态机（`STATE_NAMES` /
+  会话有无 / 状态消息）；并附驱动状态、界面提示。
+- **无线 AirPlay**：接收端运行/端口、mDNS 响应器、注册/待广播/失败计数、已应答查询、
+  最近来源、本机 IP、出向网卡、宣告成败、启动错误。
+- **投屏读数**：在解码/分辨率/帧率/延迟/音频之外，补 `CaptureStatus` 实测
+  宽×高、fps、延迟、视频帧、音频包计数。
+- **链路诊断**：保持原 8 条（原生 / 系统 USB / fd 通道 / USB 权限 / 环境诊断 /
+  驱动绑定 / USB 驱动 / 窗口错误）。
+
+浮层随内容加高加宽：`320×220 → 370×260`。为避免 ArkTS 严格模式拒绝
+`number + string`，数字拼接统一改成模板字符串并预转 `string`。
+
+定位用途：「已信任」来自 fd 备用通道配对成功，与 USB DDK 采集链路互不共享；投屏起不来
+时，用这六道闸门逐段判断卡在权限、驱动绑定、DDK 配置描述符还是采集状态机。
+不改版本号（仍为 `1.1.2` / `1001002`）。
+
+### 📌 状态更正：`ACCESS_DDK_USB` 的签名 ACL 已就位（2026-11-08）
+
+**本工程此前多处文档写的「ACL 拿不到 ⇒ 带声明的 HAP 装不上（9568289）⇒ 请用
+AirPlay」已作废。** 核实结果：
+
+- [`build-profile.json5`](build-profile.json5) 的 `signingConfigs` 指向
+  `~/.ohos/config/default_iPhoneMirror-ohos*.p7b`，该 profile 的 `acls.allowed-acls`
+  已含 `ohos.permission.ACCESS_DDK_USB`（`issuer: app_gallery`，含本机 UDID）；
+- 当前 `entry-default-signed.hap` 的 `module.json` 也带着该权限声明；
+
+⇒ 带该声明的 HAP **可以直接安装**，`OH_Usb_Init()` 不再因权限返回 `201`。
+`9568289` 是 2026-10-01 用旧 p7b 时的历史故障，不是当前状态。
+
+已同步修正 `README.md`、`SUPPORT.md`、`SECURITY.md`、`module.json5` 注释、
+`FirstRunSetupWindow.ets`（含 i18n）、`UsbManagerHost.ets`、
+`OhosUsbFdTransport.h`、`Index.ets` 中的过时表述。
+
+**仍需真机复验的不是签名，而是链路**：驱动扩展 bind（`22900001`）、设备枚举与
+「信任此电脑」弹窗，状态见 [`docs/有线连接实施方案.md`](docs/有线连接实施方案.md) §0.2。
+usbManager fd 备用通道已能绕开 bind 闸门。另外 `WRITE_IMAGEVIDEO` 的 ACL 当前
+profile **没有**，截图仍写应用私有目录，未改回系统相册。
+
+> 说明：下方 1.1.2 及更早条目里出现「装不上 / 临时移出声明」等描述，仅对应**当时**
+> 的签名材料与版本，属历史记录，不代表当前状态，故未逐条篡改。本次为文档状态更正，
+> 不改版本号（仍为 `1.1.2` / `1001002`）。
+
+### 🔧 修复：GPL-3.0 分发合规缺口（9 项）
+
+按 GPL-3.0-only 与各第三方组件许可的原文逐条核对后，发现并修掉 9 处缺口。
+其中前 5 项属于「一分发就违规」，后 4 项是声明精度问题。
+
+**① 许可证全文此前根本没随 HAP 分发（§4）**
+
+`LICENSE` 只躺在仓库根目录，打出来的 HAP 里 14 个条目一个许可文件都没有。
+现在七份文本全部打进包内 `entry/src/main/resources/rawfile/licenses/`：
+
+| 文件 | 来源 |
+|---|---|
+| `gpl-3.0.txt` | 仓库根 `LICENSE` |
+| `third-party-notices.md` | 仓库根 `THIRD_PARTY_NOTICES.md` |
+| `openssl-apache-2.0.txt` | `cpp/third_party/openssl/LICENSE` |
+| `fdk-aac.txt` | AirPlayServer 的 `fdk-aac/NOTICE` |
+| `airplayserver-mit.txt` | AirPlayServer 的 `LICENSE-airplayserver` |
+| `playfair-gpl-3.0.txt` | PlayFair 的 `LICENSE.md` |
+| `fluent-icons-mit.txt` | `tools/fluent-icons/LICENSE` |
+
+配套 `tools/sync_license_files.py` 做同步，带 `--check` 模式 —— 副本与源码树里的
+权威副本漂了就直接报非零退出码，提交前跑一次就知道有没有漏同步。**② 第三方声明里的三条路径指向不存在的目录**
+
+声明里写的是 `vendored/...`，工程里压根没有 `vendored/` 目录（真实位置在
+`entry/src/main/cpp/third_party/airplayserver/`）。照着声明去找许可文件会一头雾水，
+已全部改成真实路径。
+
+**③ FDK AAC 的许可指向了一个 0 字节空文件**
+
+`MODULE_LICENSE_FRAUNHOFER` 是 AOSP 留下的占位空文件，而 FDK 许可 §2 要求
+"retain the complete text" —— 空文件不构成完整文本。声明改指 `NOTICE`（4447 字节
+完整版），并在声明里写明为什么不是那个空文件。
+
+**④ OpenSSL 缺 Apache-2.0 全文（§4(a)）**
+
+`cpp/third_party/openssl/` 此前只有头文件，一份许可文本都没有。补上官方
+`LICENSE-2.0.txt` 原文（11358 字节，含 APPENDIX 段，比 OpenSSL 自带的
+`LICENSE.txt` 更完整）。
+
+**⑤ Fluent System Icons 缺 MIT 全文（MIT §"substantial portions"）**
+
+界面图标用的 32 个 Microsoft Fluent System Icons（MIT）SVG 被**逐字**搬进
+`tools/fluent-icons/`，并由 `tools/gen_fluent_icons.py` 编译进
+`FluentIcon.ets` 随 HAP 分发 —— 路径数据与 viewBox 一个字符没改，属于
+「substantial portions」。MIT 要求版权与许可声明随分发保留，而仓库里此前
+**一份 Fluent 的 MIT 文本都没有**（第三方声明里只有一条上游链接）。
+
+现在补上 `tools/fluent-icons/LICENSE`（上游 MIT 原文），随包分发为
+`rawfile/licenses/fluent-icons-mit.txt`。
+
+### 📄 新增：应用内可读的「许可全文」窗口（§5(d)）
+
+「关于 → 许可全文」现在能直接读，不用跳 GitHub。左侧列表、右侧等宽字体全文滚动，
+**七份**文档都在里面。
+
+在此之前第三方声明在应用内**完全不可达** —— 只有个跳仓库的链接，§5(d) 的
+「适当法律声明」无从满足。
+
+> ✅ **已在真实 HAP 上验证**：`hvigor assembleHap` BUILD SUCCESSFUL，解包
+> `entry-default-signed.hap` 确认七份文本都在 `resources/rawfile/licenses/` 下，
+> 且与源码树里的权威副本**逐字节一致**（md5 全部吻合）。包内 `module.json`
+> 版本号 1.1.2 / 1001002，`main_pages.json` 含 `pages/windows/LicenseWindow`，
+> 页面已编译进 `modules.abc`。
+
+### 📋 改进：About 页补齐版权与无担保声明（§5(d)）
+
+「关于」页新增「许可与版权」区块：
+
+```
+© 2026 iPhoneMirror contributors · 衍生自 RayrenSX/iPhoneMirror
+本作品以 GPL-3.0-only 发布；第三方组件各自保留其原始许可。
+本程序按「现状」提供，不附带任何明示或默示的担保，包括适销性与特定用途适用性的担保。
+```
+
+原按钮（跳 GitHub 看 `LICENSE`）保留 —— 一个看仓库，一个看包内全文，两条路都通。
+
+### 🔧 修复：修改声明缺日期（§5(a)）
+
+GPL §5(a) 要求衍生作品「显著标注修改并给出**相关日期**」，原来的 modification
+notice 只有改动描述没有日期。README 现补为：
+
+> _修改日期：2026-11-07（鸿蒙移植；首次在 GPL-3.0-only 下发布）。_
+
+### 📝 改进：第三方声明补齐 FDK 的三条硬约束
+
+FDK AAC 许可有三条容易被忽略的硬约束，逐条写进 `THIRD_PARTY_NOTICES.md`：
+
+| 条款 | 约束 | 本工程的应对 |
+|---|---|---|
+| §3 | **无专利授权** | GPL §11 只覆盖贡献者贡献的专利，AAC 专利须另经 Via Licensing 取得 —— 声明里明说本项目未持有 AAC 专利授权 |
+| §2 | 不得收取 copyright license fees | 本项目不收费 |
+| §2 | Fraunhofer 不得为其背书 + 修改版须标注 | `compat/fdk-aac/` 是本工程新增的 ARM 架构补齐文件，属 *modifications thereto*，须显著标注改动与日期 |
+
+FDK §2 要求的「免费提供完整源码给二进制接收者」靠公开 GitHub 仓库满足
+（417 个 FDK 源文件全部 git 跟踪）。
+
+### 🏷️ 改进：补全 SPDX 许可头
+
+自有源文件共 108 个（`cpp/ohos/` 6 个 + `ets/` 52 个，含新增的 `LicenseWindow.ets`），
+此前只有 50 处 SPDX 标注，现在逐文件补上 `SPDX-License-Identifier: GPL-3.0-only`，
+覆盖 108/108。配套 `tools/add_spdx_headers.py` 可重复执行，
+`--check` 模式只报缺失不改。
+
+`ets/common/FluentIcon.ets` 是生成文件（`tools/gen_fluent_icons.py` 产出），脚本不改它 ——
+生成器已改为输出 SPDX 头，文件本身也手工补齐了。
+
+> `cpp/Core/**` 的 48 个上游拷贝文件**刻意不补** —— CONTRIBUTING § 1.1「上游文件零改动」，
+> 插一行注释就破坏「逐字节一致」这条可校验的不变式；上游本身是 GPL-3.0-only，
+> 由仓库根 `LICENSE` 覆盖。
+
+### 🔧 修复：SPDX 脚本把 10 个文件的 CRLF 行尾改写成了 LF
+
+补 SPDX 头时用了 Python 的文本模式读写：读的时候 universal newlines 吃掉 `\r`，
+写的时候 `newline=None` 又按 `os.linesep` 落盘 —— 一来一回，**整个文件的行尾
+被改写**。git diff 随后把每个文件都报成几百行改动，真正的两行 SPDX 头被淹没
+在噪声里。
+
+现在改成**二进制读写**并按原文件的首个换行符生成前缀。已恢复的 10 个文件
+（`OhosHidMessage.cpp` / `OhosInputBridge.cpp` / `GlowLayer.ets` 等）内容与
+HEAD 逐字节相同，只多了两行 SPDX 头。`tools/gen_fluent_icons.py` 的输出也
+改成沿用目标文件的行尾符 —— 否则同一份生成器在不同机器上产出的行尾不一样。
+
+### 🌍 改进：新增文案补齐英/繁中语言档
+
+新增的 23 条文案同步进 `ZH2EN` 与 `ZH2HK` 两张表（两表均 334 key，无重复键）。
+
+### 🔧 修复：配对链路此前不在编译自检范围内
+
+`tools/try_compile.sh` 的源文件列表停在 `OhosUsbTransport.cpp` / `OhosVideoDecoder.cpp`，
+**有线配对链路一个文件都没覆盖** —— `OhosUsbMux` / `OhosPairing` / `OhosPairingPki` /
+`OhosPairingStore` / `OhosCoreDeviceTunnel` / `OhosHidMessage` / `OhosInputBridge` /
+`OhosIosAfc` 全在自检之外，改了也不报错。而这些正是「iPhone 信任弹窗慢」这条链路的
+全部实现。现在补进列表（38 个翻译单元，NDK 逐个 `-c` 全过）。
+
+顺带补上 `third_party/openssl/include` 的 include 路径 —— 与
+`CMakeLists.txt` 的 `target_include_directories` 对齐，此前 `OhosIosAfc.cpp`
+连编译都过不了（`openssl/bio.h` 找不到）。
+
 ## 1.1.1（2026-11-07）
 
 ### 🎨 改进：关于页只展示最新版本的更新内容

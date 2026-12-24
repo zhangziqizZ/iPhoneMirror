@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // i18n.ets —— 运行时多语言（中 / 繁中(香港) / 英）。
 //
 // 设计要点：
@@ -12,19 +14,24 @@
 // 本文件是它真正落地的机制。
 
 import i18n from '@ohos.i18n';
+import { XAML_STRINGS } from './i18n_strings';
+import { ZH_TO_KEY } from './i18n_strings/reverse_zh';
+import { EN_TO_KEY } from './i18n_strings/reverse_en';
 
 /** 语言档位在 AppStorage 里的键（存的是 0..4 的索引，见 LANGUAGE_TAGS）。 */
 export const LANG_INDEX_KEY: string = 'im.langIndex';
 
 /** 0=跟随系统 1=简体 2=繁中(香港) 3=英文 4=繁體中文（台灣）。 */
-export const LANGUAGE_TAGS: string[] = ['system', 'zh-CN', 'zh-HK', 'en-US', 'zh-TW'];
+export const LANGUAGE_TAGS: string[] = ['system', 'zh-CN', 'zh-HK', 'en-US', 'zh-TW', 'ja-JP', 'es-ES'];
 
 /** 选项标签按语言分三套（选择器自身也要本地化）。 */
 export const LANGUAGE_LABELS: Record<string, string[]> = {
-  'zh-CN': ['跟随系统', '简体中文', '繁體中文（香港）', 'English', '繁體中文（台灣）'],
-  'zh-HK': ['跟隨系統', '簡體中文', '繁體中文（香港）', 'English', '繁體中文（台灣）'],
-  'zh-TW': ['跟隨系統', '簡體中文', '繁體中文（香港）', 'English', '繁體中文（台灣）'],
-  'en-US': ['Follow System', 'Simplified Chinese', 'Traditional Chinese (HK)', 'English', 'Traditional Chinese (Taiwan)'],
+  'zh-CN': ['跟随系统', '简体中文', '繁體中文（香港）', 'English', '繁體中文（台灣）', '日本語', 'Español'],
+  'zh-HK': ['跟隨系統', '簡體中文', '繁體中文（香港）', 'English', '繁體中文（台灣）', '日本語', 'Español'],
+  'zh-TW': ['跟隨系統', '簡體中文', '繁體中文（香港）', 'English', '繁體中文（台灣）', '日本語', 'Español'],
+  'en-US': ['Follow System', 'Simplified Chinese', 'Traditional Chinese (HK)', 'English', 'Traditional Chinese (Taiwan)', '日本語', 'Español'],
+  'ja-JP': ['システムに従う', '簡体字中国語', '繁体字中国語（香港）', '英語', '繁体字中国語（台湾）', '日本語', 'スペイン語'],
+  'es-ES': ['Seguir sistema', 'Chino simplificado', 'Chino tradicional (HK)', 'Inglés', 'Chino tradicional (Taiwán)', 'Japonés', 'Español'],
 };
 
 /**
@@ -76,6 +83,8 @@ function resolve_system_lang(): string {
       //   这就是用户报"切换语言不能完全切换"里最扎眼的一条。
       cached_system_lang = lower.includes('hk') ? 'zh-HK'
         : (lower.includes('tw') ? 'zh-TW' : 'zh-CN');
+    if (lower.startsWith('ja')) { cached_system_lang = 'ja-JP'; }
+    if (lower.startsWith('es')) { cached_system_lang = 'es-ES'; }
     } else {
       cached_system_lang = 'en-US';
     }
@@ -324,10 +333,10 @@ const ZH2EN: Record<string, string> = {
   'AirPlay 无线投屏': 'AirPlay (wireless)',
   '通过本机与 iPhone 的屏幕镜像连接，无需数据线。': 'Connects via your PC and iPhone screen mirroring — no cable needed.',
   'USB 有线投屏': 'USB (wired)',
-  '需要额外签名权限，当前以 AirPlay 更稳定。': 'Requires extra signed permissions; AirPlay is more stable for now.',
+  '通过数据线直连 iPhone，不依赖局域网。': 'Connects over a USB cable — no local network needed.',
   '连接指引': 'Connection guide',
   '在 iPhone 上，从右上角向下滑动打开控制中心，点「屏幕镜像」，选择本机名称。': 'On your iPhone, swipe down from the top-right to open Control Center, tap "Screen Mirroring", and choose this PC.',
-  'USB 模式当前需要额外权限，建议先用 AirPlay 完成首次投屏。': 'USB mode needs extra permissions right now; we recommend AirPlay for your first session.',
+  '用数据线连接 iPhone 与本机，插上后按提示完成「信任此电脑」即可开始投屏。': 'Connect your iPhone with a USB cable, then confirm "Trust This Computer" when prompted.',
   '权限与提示': 'Permissions & tips',
   '本应用需要本地网络与屏幕镜像系统能力；无需麦克风或相机权限。': 'This app needs local network and the screen-mirroring system capability; no microphone or camera permission required.',
   '已知限制：录制与推流尚未实现。': 'Known limit: recording and streaming are not yet implemented.',
@@ -428,6 +437,35 @@ const ZH2EN: Record<string, string> = {
   '请确认当前视频投放是否正常？': 'Is the current video output working correctly?',
   '统一预览所有页面、弹窗和运行期参数':
     'Preview all pages, dialogs and runtime parameters in one place',
+  // ── 开源许可查看器 + 关于页版权声明（2026-11-07 合规补齐）──
+  '开源许可': 'Open-source licenses',
+  '本应用随包附带的许可证全文与第三方声明。':
+    'The full license texts and third-party notices bundled with this app.',
+  '正在读取…': 'Loading…',
+  '读取失败：%s': 'Failed to read: %s',
+  'GPL-3.0（本项目）': 'GPL-3.0 (this project)',
+  '本项目许可证全文': 'Full license text of this project',
+  '第三方组件声明': 'Third-party notices',
+  '各组件的许可与归属': 'Licenses and attribution of each component',
+  'Apache-2.0（OpenSSL）': 'Apache-2.0 (OpenSSL)',
+  'AFC 的 TLS 运行时': 'TLS runtime for AFC',
+  'FDK AAC（Fraunhofer）': 'FDK AAC (Fraunhofer)',
+  '音频编码器，无专利授权': 'Audio codec; no patent license granted',
+  'MIT（AirPlayServer）': 'MIT (AirPlayServer)',
+  'AirPlay 接收端运行时': 'AirPlay receiver runtime',
+  'GPL-3.0（PlayFair）': 'GPL-3.0 (PlayFair)',
+  'FairPlay 密钥协商': 'FairPlay key exchange',
+  'MIT（Fluent System Icons）': 'MIT (Fluent System Icons)',
+  '界面图标矢量路径': 'Vector paths for UI icons',
+  '许可全文': 'Full license text',
+  '许可与版权': 'License and copyright',
+  '© 2026 iPhoneMirror contributors · 衍生自 RayrenSX/iPhoneMirror':
+    '© 2026 iPhoneMirror contributors · derived from RayrenSX/iPhoneMirror',
+  '本作品以 GPL-3.0-only 发布；第三方组件各自保留其原始许可。':
+    'This work is released under GPL-3.0-only; third-party components keep their own licenses.',
+  '本程序按「现状」提供，不附带任何明示或默示的担保，包括适销性与特定用途适用性的担保。':
+    'This program is provided "as is", without warranty of any kind, express or implied, ' +
+    'including warranties of merchantability and fitness for a particular purpose.',
 };
 
 /** 简体中文 → 繁體中文（香港）。 */
@@ -659,10 +697,10 @@ const ZH2HK: Record<string, string> = {
   'AirPlay 无线投屏': 'AirPlay 無線螢幕鏡像',
   '通过本机与 iPhone 的屏幕镜像连接，无需数据线。': '透過本機與 iPhone 的螢幕鏡像連線，無須數據線。',
   'USB 有线投屏': 'USB 有線螢幕鏡像',
-  '需要额外签名权限，当前以 AirPlay 更稳定。': '需要額外簽名權限，目前以 AirPlay 較穩定。',
+  '通过数据线直连 iPhone，不依赖局域网。': '透過數據線直連 iPhone，不依賴區域網絡。',
   '连接指引': '連線指引',
   '在 iPhone 上，从右上角向下滑动打开控制中心，点「屏幕镜像」，选择本机名称。': '在 iPhone 上，從右上角向下滑動開啟控制中心，點「螢幕鏡像」，選擇本機名稱。',
-  'USB 模式当前需要额外权限，建议先用 AirPlay 完成首次投屏。': 'USB 模式目前需要額外權限，建議先以 AirPlay 完成首次螢幕鏡像。',
+  '用数据线连接 iPhone 与本机，插上后按提示完成「信任此电脑」即可开始投屏。': '用數據線連接 iPhone 與本機，插上後按提示完成「信任此電腦」即可開始螢幕鏡像。',
   '权限与提示': '權限與提示',
   '本应用需要本地网络与屏幕镜像系统能力；无需麦克风或相机权限。': '本應用程式需要本機網絡與螢幕鏡像系統能力；無須麥克風或相機權限。',
   '已知限制：录制与推流尚未实现。': '已知限制：錄製與串流尚未實現。',
@@ -763,6 +801,34 @@ const ZH2HK: Record<string, string> = {
   '请确认当前视频投放是否正常？': '請確認目前視訊投放是否正常？',
   '统一预览所有页面、弹窗和运行期参数':
     '統一預覽所有頁面、彈窗與執行期參數',
+  // ── 开源许可查看器 + 关于页版权声明（2026-11-07 合规补齐）──
+  '开源许可': '開源許可',
+  '本应用随包附带的许可证全文与第三方声明。':
+    '本應用隨包附帶的許可證全文與第三方聲明。',
+  '正在读取…': '正在讀取…',
+  '读取失败：%s': '讀取失敗：%s',
+  'GPL-3.0（本项目）': 'GPL-3.0（本專案）',
+  '本项目许可证全文': '本專案許可證全文',
+  '第三方组件声明': '第三方元件聲明',
+  '各组件的许可与归属': '各元件的許可與歸屬',
+  'Apache-2.0（OpenSSL）': 'Apache-2.0（OpenSSL）',
+  'AFC 的 TLS 运行时': 'AFC 的 TLS 執行環境',
+  'FDK AAC（Fraunhofer）': 'FDK AAC（Fraunhofer）',
+  '音频编码器，无专利授权': '音訊編碼器，無專利授權',
+  'MIT（AirPlayServer）': 'MIT（AirPlayServer）',
+  'AirPlay 接收端运行时': 'AirPlay 接收端執行環境',
+  'GPL-3.0（PlayFair）': 'GPL-3.0（PlayFair）',
+  'FairPlay 密钥协商': 'FairPlay 密鑰協商',
+  'MIT（Fluent System Icons）': 'MIT（Fluent System Icons）',
+  '界面图标矢量路径': '介面圖示向量路徑',
+  '许可全文': '許可全文',
+  '许可与版权': '許可與版權',
+  '© 2026 iPhoneMirror contributors · 衍生自 RayrenSX/iPhoneMirror':
+    '© 2026 iPhoneMirror contributors · 衍生自 RayrenSX/iPhoneMirror',
+  '本作品以 GPL-3.0-only 发布；第三方组件各自保留其原始许可。':
+    '本作品以 GPL-3.0-only 發佈；第三方元件各自保留其原始許可。',
+  '本程序按「现状」提供，不附带任何明示或默示的担保，包括适销性与特定用途适用性的担保。':
+    '本程式按「現狀」提供，不附帶任何明示或默示的擔保，包括適銷性與特定用途適用性的擔保。',
 };
 
 /**
@@ -803,11 +869,41 @@ export function t(zh: string): string {
     return zh;
   }
   if (lang === 'zh-TW') {
-    // 以繁中(香港)為底套用台灣用語；缺譯回退 HK，再回退簡體原文。
-    return ZH2TW[zh] ?? zh;
+    if (ZH2TW[zh] !== undefined) return ZH2TW[zh];
+    const k0: string = ZH_TO_KEY[zh] ?? '';
+    if (k0 !== '') return t_key(k0, zh);
+    return zh;
   }
-  const dict: Record<string, string> = (lang === 'zh-HK') ? ZH2HK : ZH2EN;
-  return dict[zh] ?? zh;
+  if (lang === 'zh-HK') {
+    if (ZH2HK[zh] !== undefined) return ZH2HK[zh];
+    const k: string = ZH_TO_KEY[zh] ?? '';
+    return k !== '' ? t_key(k, zh) : zh;
+  }
+  if (lang === 'en-US' && ZH2EN[zh] !== undefined) {
+    return ZH2EN[zh];
+  }
+  const k: string = ZH_TO_KEY[zh] ?? (EN_TO_KEY[zh] ?? '');
+  return k !== '' ? t_key(k, zh) : zh;
+}
+
+/** 按上游 XAML 字符串键直接查询当前语言译文（回退 en-US，再回退 fallback 或键名）。 */
+export function t_key(key: string, fallback?: string): string {
+  const lang: string = active_lang();
+  const dict: Record<string, string> = XAML_STRINGS[lang] ?? XAML_STRINGS['en-US'];
+  const v: string | undefined = dict[key];
+  if (v !== undefined) return v;
+  const env: string | undefined = XAML_STRINGS['en-US'][key];
+  if (env !== undefined) return env;
+  return fallback !== undefined ? fallback : key;
+}
+
+/** 按上游 XAML 键取带 {0}/{1} 占位的译文并填充参数。 */
+export function t_format(key: string, ...args: string[]): string {
+  let text: string = t_key(key);
+  for (let i = 0; i < args.length; i++) {
+    text = text.split(`{${i}}`).join(args[i]);
+  }
+  return text;
 }
 
 /**

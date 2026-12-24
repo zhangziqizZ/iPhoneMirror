@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { t } from './i18n';
 // theme_manager.ets —— 双主题方案的状态协调（对应原版 ThemeService）
 //

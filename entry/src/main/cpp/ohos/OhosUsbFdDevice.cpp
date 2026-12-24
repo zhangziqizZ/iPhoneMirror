@@ -456,4 +456,125 @@ bool diagnose_usb_fd_access(OhosUsbFdTransport& transport,
     return true;
 }
 
+// ─────────────── QuickTime(0x2A) 采集接口：fd 通道侧 ───────────────
+namespace {
+
+constexpr std::uint8_t QuickTimeSubclassFd = 0x2A;
+
+// 在一份配置描述符字节流里就地收集 0x2A 采集接口。
+// 与 collect_mux_candidates 同骨架，但判据收紧为 class 0xFF && subclass 0x2A，
+// 且 IN / OUT 的 wMaxPacketSize 分开存 —— bulk 读必须按 IN 包长分块。
+void collect_quicktime_candidates(const std::vector<std::uint8_t>& config,
+    std::uint8_t config_value,
+    std::vector<OhosUsbFdQuickTimeInfo>& out) {
+    std::size_t pos = 0;
+    while (pos + 2 <= config.size()) {
+        const std::uint8_t length = config[pos];
+        if (length < 2 || pos + length > config.size()) break;
+        const std::uint8_t type = config[pos + 1];
+
+        if (type == DescInterface && length >= 9) {
+            const std::uint8_t* d = config.data() + pos;
+            const bool is_quicktime = d[5] == VendorInterfaceClass &&
+                                      d[6] == QuickTimeSubclassFd;
+            if (is_quicktime) {
+                OhosUsbFdQuickTimeInfo info;
+                info.config_value = config_value;
+                info.interface_number = d[2];
+                info.alternate_setting = d[3];
+
+                std::size_t endpoint_pos = pos + length;
+                while (endpoint_pos + 2 <= config.size()) {
+                    const std::uint8_t endpoint_length = config[endpoint_pos];
+                    if (endpoint_length < 2 ||
+                        endpoint_pos + endpoint_length > config.size()) break;
+                    const std::uint8_t endpoint_type = config[endpoint_pos + 1];
+                    if (endpoint_type == DescInterface ||
+                        endpoint_type == DescConfiguration) break;
+                    if (endpoint_type == DescEndpoint && endpoint_length >= 7) {
+                        const std::uint8_t* e = config.data() + endpoint_pos;
+                        if ((e[3] & 0x03U) == 0x02U) {   // bulk
+                            const std::uint16_t max_packet =
+                                static_cast<std::uint16_t>(e[4] |
+                                    (static_cast<std::uint16_t>(e[5]) << 8U));
+                            if ((e[2] & 0x80U) != 0) {
+                                info.bulk_in = e[2];
+                                info.bulk_in_packet_size = max_packet;
+                            } else {
+                                info.bulk_out = e[2];
+                                info.bulk_out_packet_size = max_packet;
+                            }
+                        }
+                    }
+                    endpoint_pos += endpoint_length;
+                }
+                if (info.bulk_in != 0 && info.bulk_out != 0) {
+                    out.push_back(info);
+                }
+            }
+        }
+        pos += length;
+    }
+}
+
+} // namespace
+
+bool discover_usb_fd_quicktime(OhosUsbFdTransport& transport,
+    std::vector<OhosUsbFdQuickTimeInfo>& out, std::string& report) {
+    out.clear();
+    if (!transport.valid()) {
+        report = "fd 扫描 0x2A：描述符无效（fd 已失效，需重开通道）";
+        return false;
+    }
+    std::uint8_t configs_read = 0;
+    for (std::uint8_t index = 0; index < 8; ++index) {
+        std::vector<std::uint8_t> config;
+        int err = 0;
+        if (!read_full_config_descriptor(transport, index, config, err)) {
+            break;   // 配置不存在即终止，属正常
+        }
+        ++configs_read;
+        // 配置描述符头：bConfigurationValue 在偏移 5。
+        const std::uint8_t value = config.size() > 5 ? config[5] : 0;
+        collect_quicktime_candidates(config, value, out);
+    }
+    if (out.empty()) {
+        report = "fd 扫描 0x2A：读了 " + std::to_string(configs_read) +
+            " 份配置，未发现 QuickTime(0x2A) 接口（设备仍在普通配置）";
+        return false;
+    }
+    report = "fd 扫描 0x2A：读了 " + std::to_string(configs_read) +
+        " 份配置，发现 " + std::to_string(out.size()) + " 组采集端点";
+    for (const auto& info : out) {
+        report += " | 配置=" + std::to_string(info.config_value) +
+            " 接口=" + std::to_string(info.interface_number) +
+            " alt=" + std::to_string(info.alternate_setting) +
+            " in=0x" + std::to_string(info.bulk_in) +
+            "(" + std::to_string(info.bulk_in_packet_size) + ")" +
+            " out=0x" + std::to_string(info.bulk_out) +
+            "(" + std::to_string(info.bulk_out_packet_size) + ")";
+    }
+    return true;
+}
+
+bool send_usb_fd_quicktime_enable(OhosUsbFdTransport& transport,
+    std::string& report) {
+    if (!transport.valid()) {
+        report = "fd 0x52：描述符无效，请求未发出";
+        return false;
+    }
+    // bmRequestType=0x40（主机→设备 / 厂商 / 设备），bRequest=0x52，
+    // wValue=0，wIndex=2（进采集），wLength=0（无数据阶段）。
+    // 与 OhosUsbTransport.cpp::send_vendor_device_request 逐字段一致。
+    const int result = transport.control_write(0x40, 0x52, 0, 2,
+        nullptr, 0, 1000);
+    const int err = transport.last_error();
+    const std::string reason = transport.last_error_text();
+    report = "fd 通道已发厂商 0x52(wIndex=2) 切采集配置：ioctl 返回=" +
+        std::to_string(result) + " errno=" + std::to_string(err) +
+        " (" + reason +
+        ")。设备会断开重连，返回值不代表被拒，以重枚举后能否扫到 0x2A 为准。";
+    return true;
+}
+
 } // namespace iPhoneMirror::ohos

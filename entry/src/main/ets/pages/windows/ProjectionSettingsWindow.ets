@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // ProjectionSettingsWindow.ets —— 子窗口 12/20：投屏设置（浮层控制台）
 //
 // 逐项对照上游 src/App/Windows/ProjectionSettingsWindow.xaml（231 行）
@@ -162,7 +164,7 @@ import {
 import {
   open_media_output_settings,
 } from './MediaOutputSettingsWindow';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_projection_settings';
 const DOMAIN: number = 0x0100;
@@ -447,7 +449,7 @@ struct ProjectionSettingsWindow {
   @State wirelessBackendIndex: number = 0;
   @State appliedWirelessBackend: string = '';
   @State wirelessProfileIndex: number = 1;
-  @State wirelessReceiverName: string = 'iPhoneMirror';
+  @State wirelessReceiverName: string = 'Mirract';
   @State wirelessStatus: string = '';
   // ③ 画面与声音
   @State videoVisible: boolean = true;
@@ -478,7 +480,7 @@ struct ProjectionSettingsWindow {
     this.appliedWirelessBackend = AppStorage.get<string>(ARG_KEY_APPLIED_WIRELESS_BACKEND) ?? '';
     this.wirelessProfileIndex = AppStorage.get<number>(ARG_KEY_WIRELESS_PROFILE_INDEX) ?? 1;
     this.wirelessReceiverName = AppStorage.get<string>(ARG_KEY_WIRELESS_RECEIVER_NAME) ??
-      'iPhoneMirror';
+      'Mirract';
     this.wirelessStatus = AppStorage.get<string>(ARG_KEY_WIRELESS_STATUS) ?? '';
     this.videoVisible = AppStorage.get<boolean>(ARG_KEY_VIDEO_VISIBLE) ?? true;
     this.wiredVideoLimitVisible =
@@ -881,7 +883,7 @@ struct ProjectionSettingsWindow {
 
       // Grid Margin 0,10,0,0 列 = * / Auto
       Row() {
-        Text('播放音量')                     // Strings: PlaybackVolume
+        Text(t_key('PlaybackVolume'))                     // Strings: PlaybackVolume
           .fontSize(11)
           .fontColor(MUTED_TEXT)
           .layoutWeight(1);

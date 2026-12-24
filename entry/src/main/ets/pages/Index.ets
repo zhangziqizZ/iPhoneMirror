@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // Index.ets —— iPhoneMirror 鸿蒙 PC 主界面
 //
 // ═══════════════════════════════════════════════════════════════════════════
@@ -80,7 +82,10 @@ import {
   shutdown,
   apiVersion,
   refreshDevices,
-  startCaptureWithOptions,
+  startCaptureWithOptionsAsync,
+  stopCaptureAsync,
+  airplayStartAsync,
+  airplayStopAsync,
   setVideoPreferences,
   stopCapture,
   getCaptureStatus,
@@ -96,7 +101,6 @@ import {
   pairingStatus,
   pairViaUsbFd,
   getEnvironment,
-  airplayStart,
   airplayStop,
   airplayGetStatus,
   setLogFile,
@@ -108,7 +112,9 @@ import {
   StartCaptureOptions,
   EnvironmentDiagnostics,
 } from 'libim_core.so';
+import { bundleManager } from '@kit.AbilityKit';
 import { open_file_manager } from './windows/FileManagerWindow';
+import { open_first_run } from './windows/FirstRunSetupWindow';
 import airPlayMdns from '../common/AirPlayMdns';
 import { BackgroundKeepAlive } from '../common/BackgroundKeepAlive';
 import { BluetoothHidPeripheral, HID_LAYOUT_MULTI, HID_LAYOUT_SINGLE } from '../common/BluetoothHidPeripheral';
@@ -125,12 +131,14 @@ import {
 import { scan_usb_host, UsbHostScan } from '../common/UsbHostProbe';
 import {
   open_usb_fd_channel, reset_usb_fd_channel, UsbFdChannel,
+  detect_apple_device_now,
 } from '../common/UsbManagerHost';
 import { check_ddk_usb_permission, DdkPermissionGrant } from '../common/UsbPermission';
 import {
   DriverBindState, ensure_usb_driver_bound, reset_usb_driver_bind_retry, usb_driver_bind_state,
 } from '../common/UsbDriverBinder';
 import window from '@ohos.window';
+import display from '@ohos.display';
 // 官方沉浸光感下拉（bindMenu 命令菜单 + systemMaterial 玻璃触发器，见 MaterialSelect.ets）。
 import { MaterialSelect } from '../common/MaterialSelect';
 // 反向控制期间要收起本地系统指针（见 apply_pointer_visibility）。
@@ -192,6 +200,8 @@ import {
 import { open_advanced_settings, AdvancedSettingsArgs } from './windows/AdvancedSettingsWindow';
 import { open_about } from './windows/AboutWindow';
 import { open_developer_tools } from './windows/DeveloperToolsWindow';
+import { open_device_trust, DEVICE_TRUST_ANSWER_KEY } from './windows/DeviceTrustWindow';
+import { open_developer_details, DEV_DETAILS_TEXT_KEY } from './windows/DeveloperDetailsWindow';
 import { open_media_output_settings } from './windows/MediaOutputSettingsWindow';
 import { open_projection_settings, OUT_KEY_SEPARATE_WINDOW_REQUESTED,
   OUT_KEY_START_REQUESTED, OUT_KEY_STOP_REQUESTED } from './windows/ProjectionSettingsWindow';
@@ -215,17 +225,38 @@ import {
 import { open_capture_recovery } from './windows/CaptureRecoveryWindow';
 import { open_startup_error } from './windows/StartupErrorWindow';
 import { open_usb_projection_mode_info } from './windows/UsbProjectionModeInfoWindow';
+import { open_projection_protocol_info } from './windows/ProjectionProtocolInfoWindow';
+import { open_preview_toolbar_settings, default_toolbar_draft_json } from './windows/PreviewToolbarSettingsWindow';
+import { open_ipa_signing_profiles } from './windows/IpaSigningProfilesWindow';
+import { open_transfer_window } from './windows/TransferWindow';
+import { open_ocr_workflow } from './windows/OcrWorkflowWindow';
+import { open_control_input_mode_info } from './windows/ControlInputModeInfoWindow';
+import { open_reverse_control_status, RcStatusSnapshot } from './windows/ReverseControlStatusWindow';
+import { open_tray_panel, TrayPanelOptions } from './windows/TrayPanelWindow';
+import { open_component_download } from './windows/ComponentDownloadWindow';
+import { open_preview_file_transfer } from './windows/PreviewFileTransferWindow';
+import { open_preview_ipa_install } from './windows/PreviewIpaInstallWindow';
+import { open_preview_ipa_action, PreviewIpaAction } from './windows/PreviewIpaActionWindow';
 import {
   UsbProjectionModeOption,
   USB_PROJECTION_MODES,
 } from '../common/UsbProjectionMode';
 import { save_language_preference, save_theme_preference } from '../common/AppPreferences';
-import { t, set_language, active_lang, LANGUAGE_LABELS, LANG_INDEX_KEY } from '../common/i18n';
+import { t, t_key, t_format, set_language, active_lang, LANGUAGE_LABELS, LANG_INDEX_KEY } from '../common/i18n';
+import { preferences } from '@kit.ArkData';
+import picker from '@ohos.file.picker';
 import { GlowLayer } from '../common/GlowLayer';
 import { status_glow_color, status_glow_animation } from '../common/GlowConfig';
 import { MINIMIZE_TO_TRAY_KEY } from '../common/WindowServices';
 import { TrayManager } from '../common/TrayManager';
 import { confirm_prompt } from './windows/AppPromptWindow';
+import { SegmentButton, SegmentButtonItemTuple, SegmentButtonOptions } from '@kit.ArkUI';
+
+interface HubMenuActionItem {
+  value: string;
+  action: () => void;
+}
+
 
 // ───────────────────── 选项（对照原版 ItemsSource / ComboBox） ─────────────────────
 
@@ -287,20 +318,24 @@ const APPLICATION_MODE_OPTIONS: SelectOption[] = [
 ];
 
 // Strings: LanguageSystem / LanguageChinese / LanguageTraditionalChineseHongKong / LanguageEnglish
-function language_labels(): string[] {
-  return LANGUAGE_LABELS[active_lang()];
-}
+// 上游 MainWindow.xaml 语言下拉顺序：系统、简中、繁港、繁台、英文、西语、日语。
+// LANGUAGE_UI_ORDER 把显示位置映射回原有 LANGUAGE_TAGS 索引，老用户已存偏好不受影响。
+const LANGUAGE_UI_ORDER: number[] = [0, 1, 2, 4, 3, 6, 5];
 function language_options(): SelectOption[] {
-  return language_labels().map((lab: string): SelectOption => ({ value: lab }));
+  const keys: string[] = [
+    'LanguageSystem', 'LanguageChinese', 'LanguageTraditionalChineseHongKong',
+    'LanguageTraditionalChineseTaiwan', 'LanguageEnglish', 'LanguageSpanish', 'LanguageJapanese'
+  ];
+  return keys.map((k: string): SelectOption => ({ value: t_key(k) }));
+}
+function language_display_index(realIndex: number): number {
+  const pos: number = LANGUAGE_UI_ORDER.indexOf(realIndex);
+  return pos >= 0 ? pos : 0;
 }
 
-// Strings: ThemeSystem / ThemeDark / ThemeLight
-const THEME_LABELS: string[] = ['跟随系统', '深色', '浅色'];
-const THEME_OPTIONS: SelectOption[] = [
-  { value: '跟随系统' },
-  { value: '深色' },
-  { value: '浅色' },
-];
+function theme_options(): SelectOption[] {
+  return ['ThemeSystem', 'ThemeDark', 'ThemeLight'].map((k: string): SelectOption => ({ value: t_key(k) }));
+}
 
 // 原版 FrameRates 集合：[120, 60, 30, 24]（降序，含 24fps）
 const FRAME_RATE_LABELS: string[] = ['120', '60', '30', '24'];
@@ -355,16 +390,13 @@ class NavEntry {
 //   DriverManagerButton   DeveloperBoard20 20
 function nav_main(): NavEntry[] {
   return [
-    new NavEntry('mirroring', t('投屏'), 'PhoneDesktop24', 20, t('投屏控制')),                 // Strings: NavMirroring(NavMirroringDescription)
-    new NavEntry('devices', t('投屏来源'), 'ProjectionScreen24', 20, t('选择投屏来源')),        // Strings: NavDevices(NavDevicesDescription)
-    new NavEntry('settings', t('设置'), 'Settings24', 20, t('投屏设置')),                      // Strings: NavSettings(NavSettingsDescription)
-    // Strings: NavDeviceBinding「设备绑定器」/ NavDeviceBindingDescription
-    new NavEntry('binding', t('设备绑定器'), 'UsbPlug24', 20, t('管理真实设备的 USB、AirPlay 和 Bluetooth 身份绑定')),
-    new NavEntry('output', t('输出'), 'VideoRecording20', 20, t('输出设置')),                  // Strings: NavOutput(NavOutputDescription)
-    new NavEntry('driver', t('驱动'), 'DeveloperBoard20', 20, t('驱动管理')),                  // Strings: NavDriver(NavDriverDescription)
-    // iPhoneMirror 新增（2026-11-01）：设备工具 —— 文件（iOS AFC）。
-    // 是子窗口动作（同「设备绑定器 / 输出」），不切主区面板。
-    new NavEntry('files', t('文件'), 'Folder20', 20, t('浏览 iPhone 文件（AFC）')),
+    new NavEntry('mirroring', t_key('NavMirroring'), 'PhoneDesktop24', 20, t_key('NavMirroringDescription')),
+    new NavEntry('devices', t_key('NavDevices'), 'ProjectionScreen24', 20, t_key('NavDevicesDescription')),
+    new NavEntry('hub', t_key('DeviceHubPanelTitle'), 'Apps24', 20, t_key('DeviceHubPanelNavHint')),
+    new NavEntry('settings', t_key('NavSettings'), 'Settings24', 20, t_key('NavSettingsDescription')),
+    new NavEntry('binding', t_key('NavDeviceBinding'), 'UsbPlug24', 20, t_key('NavDeviceBindingDescription')),
+    new NavEntry('output', t_key('NavOutput'), 'VideoRecording20', 20, t_key('NavOutputDescription')),
+    new NavEntry('driver', t_key('NavDriver'), 'DeveloperBoard20', 20, t_key('NavDriverDescription')),
   ];
 }
 // 原版在 DeviceBindingNavButton 之后放 <ui:NavigationViewItemSeparator/>，
@@ -372,7 +404,7 @@ function nav_main(): NavEntry[] {
 const NAV_SEPARATOR_AT: number = 4;
 // FooterMenuItems
 function nav_footer(): NavEntry {
-  return new NavEntry('about', t('关于'), 'Info24', 20, t('关于与更新'));
+  return new NavEntry('about', t_key('NavAbout'), 'Info24', 20, t_key('NavAboutDescription'));
 }                           // Strings: NavAbout(NavAboutDescription)
 
 // ───────────────────────── ShellNavigationItem 模板尺寸（MainWindow.xaml:132–244） ─────────────────────────
@@ -387,7 +419,7 @@ const NAV_ITEM_BG_INSET: number = 4;
 // ★ 2026-10-18 修正：曾被一刀切成 16，40×44 的高亮块被钳成近乎胶囊的圆团，
 //   「圆角方块」观感消失（用户反馈）。Apple 侧栏选中态就是**连续的圆角方块**：
 //   半径取项高的约 1/4（44/4≈11），拐角柔和但方块感清晰。
-const NAV_ITEM_BG_RADIUS: number = 10;
+const NAV_ITEM_BG_RADIUS: number = 7;
 const NAV_ACTIVE_BAR_WIDTH: number = 3;
 const NAV_ACTIVE_BAR_HEIGHT: number = 18;
 /**
@@ -719,26 +751,33 @@ struct ToolPanelButton {
     return p ?? FALLBACK_COLORS;
   }
 
-  build() {
+build() {
     Row() {
-      FluentSymbol({
-        iconName: this.iconName,
-        iconSize: this.iconSize,
-        iconColor: this.usable ? this.palette().TEXT : this.palette().MUTED_TEXT,
-      })
+      Row() {
+        FluentSymbol({
+          iconName: this.iconName,
+          iconSize: 18,
+          iconColor: this.usable ? this.palette().TEXT : this.palette().MUTED_TEXT,
+        })
+      }
+      .width(24)
+      .justifyContent(FlexAlign.Start)
+
       Text(this.btnLabel)
-        .fontSize(12)
+        .fontSize(13)
         .fontColor(this.usable ? this.palette().TEXT : this.palette().MUTED_TEXT)
-        .margin({ left: ICON_TEXT_GAP_CARD })
+        .margin({ left: 10 })
         .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
-    .height(36)
-    .padding({ left: 8, right: 8 })
-    .borderRadius(RADIUS_CONTROL)
-    .backgroundColor(this.palette().CONTROL_FILL)
-    .opacity(this.usable ? 1.0 : 0.34)
-    .margin({ bottom: 8 })
+    .height(44)
+    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+    .borderRadius(12)
+    .backgroundColor(Color.Transparent)
+    .opacity(this.usable ? 1.0 : 0.4)
+    .margin({ bottom: 4 })
     .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       if (this.usable) {
@@ -766,27 +805,29 @@ struct QuickBarButton {
     return p ?? FALLBACK_COLORS;
   }
 
-  build() {
+build() {
     Row() {
       FluentSymbol({
         iconName: this.iconName,
         iconSize: this.iconSize,
-        iconColor: this.usable ? this.palette().TEXT : this.palette().MUTED_TEXT,
+        iconColor: this.usable ? this.palette().PREVIEW_TEXT : this.palette().MUTED_TEXT,
       })
-      // 空文案是合法用法（工具条上那两颗只有图标的按钮）。
       if (this.btnLabel.length > 0) {
         Text(this.btnLabel)
           .fontSize(12)
-          .fontColor(this.usable ? this.palette().TEXT : this.palette().MUTED_TEXT)
-          .margin({ left: ICON_TEXT_GAP_QUICK })
+          .fontColor(this.usable ? this.palette().PREVIEW_TEXT : this.palette().MUTED_TEXT)
+          .margin({ left: 6 })
+          .maxLines(1)
       }
     }
+    .constraintSize({ minWidth: 36, minHeight: 36 })
     .height(36)
-    .padding({ left: 10, right: 10 })
-    .borderRadius(RADIUS_CONTROL)
+    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+    .borderRadius(12)
     .backgroundColor(this.palette().CONTROL_FILL)
-    .opacity(this.usable ? 1.0 : 0.34)
-    .margin({ left: 6 })
+    .border({ width: 1, color: this.palette().PREVIEW_BORDER })
+    .opacity(this.usable ? 1.0 : 0.4)
+    .margin({ left: 3, right: 3 })
     .hoverEffect(HoverEffect.Highlight)
     .onClick((): void => {
       if (this.usable) {
@@ -802,6 +843,7 @@ struct QuickBarButton {
 @Component
 struct StatCell {
   @StorageLink(THEME_SCHEME_KEY) scheme: string = 'dark';
+  @Prop showDetail: boolean = true;
   @Prop cellLabel: string = '';
   @Prop cellValue: string = '';
   @Prop cellDetail: string = '';
@@ -811,29 +853,28 @@ struct StatCell {
     return p ?? FALLBACK_COLORS;
   }
 
-  build() {
+build() {
     Column() {
       Text(this.cellLabel)
-        .fontSize(10)
+        .fontSize(12)
         .fontColor(this.palette().MUTED_TEXT)
-        .width('100%')
+        .maxLines(1)
       Text(this.cellValue)
-        .fontSize(17)
+        .fontSize(20)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette().TEXT)
         .margin({ top: 4 })
-        .width('100%')
-      Text(this.cellDetail)
-        .fontSize(10)
-        .fontColor(this.palette().MUTED_TEXT)
-        .margin({ top: 2 })
         .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
+      if (this.showDetail && this.cellDetail.length > 0) {
+        Text(this.cellDetail)
+          .fontSize(11)
+          .fontColor(this.palette().MUTED_TEXT)
+          .margin({ top: 2 })
+          .maxLines(1)
+      }
     }
     .alignItems(HorizontalAlign.Start)
-    .layoutWeight(1)
-    .padding(13)
+    .padding({ left: 13, right: 13, top: 13, bottom: 13 })
   }
 }
 
@@ -1073,14 +1114,70 @@ struct Index {
   @State showMirroringPanel: boolean = false;
   /** ControlPanel 的展开（原版由 Width 0→300 的动效实现） */
   @State showControlPanel: boolean = true;
+  @State showDeviceHubPanel: boolean = false;
+  @State deviceHubTab: number = 0;
+  @State hideInterfaceDescriptions: boolean = false;
+  @State isMaximized: boolean = false;
+  private winStatusCb: ((status: window.WindowStatusType) => void) | null = null;
+  private winSizeCb: ((size: window.Size) => void) | null = null;
+  private maximizeSyncWin: window.Window | null = null;
+  private preMaximizeRect: window.Rect | null = null;
+  @State sourceCardFieldVis: boolean[] = [true, true, true, true, true, true];
+  @State wirelessAutoStart: boolean = true;
+  @State wirelessRaopPort: string = '5001';
+  @State fileDropBehavior: number = 0;
+  @State networkProxyMode: number = 0;
+  @State networkProxyAddress: string = '';
+  @State frameInterpolationEnabled: boolean = false;
+  @State interpolationModeIdx: number = 0;
+  @State bluetoothObsEnabled: boolean = false;
+  @State usbAutoMirroring: boolean = false;
+  @State usbAutoPreview: boolean = false;
+  @State usbAutoVirtualCamera: boolean = false;
+  @State independentLayoutMode: number = 0;
+  @State previewFrameButtons: boolean = true;
+  @State previewBackgroundInput: boolean = false;
+  @State clipboardAutoSync: boolean = false;
+  @State clipboardImageCopy: boolean = false;
+  @State bluetoothPointerMode: number = 0;
+  @State mousePortraitDir: number = 0;
+  @State mouseLandscapeDir: number = 0;
+  @State mouseReverseH: boolean = false;
+  @State mouseReverseV: boolean = false;
+  @State bluetoothWheelSensitivity: number = 100;
+  @State wheelZoomEnabled: boolean = false;
+  @State mainPreviewRoundedCorners: boolean = true;
+  @State mainPreviewPhoneFrame: boolean = false;
+  @State projectionFrameColorIdx: number = 0;
+  @State projectionAudioRoute: number = 0;
+  @State projectionLipSync: boolean = true;
+  @State nativeKeyboardShown: boolean = false;
+  @State appFilterIndex: number = 0;
+  @State appIncludeHidden: boolean = false;
+  @State appSearchText: string = '';
+  @State logSearchText: string = '';
+  @State logFollowEnabled: boolean = true;
+  @State hubFileRoot: number = 0;
+  @State hubFilePath: string = '/';
+  @State layoutXText: string = '';
+  @State layoutYText: string = '';
+  @State layoutWText: string = '';
+  @State layoutHText: string = '';
   /**
    * 开发者模式（调试入口）：在「关于」子窗口里连点版本号 7 次开启，再点一次关闭。
-   * 开启后主界面空状态会显示有线链路的原生/系统/权限/环境/驱动/窗口诊断，
+   * 开启后预览区右下角常驻「开发者详细信息」浮层（设备信息 / 投屏读数 / 有线链路
+   * 诊断），等待设备、已连接、投屏中三种状态都可见；
    * 方便排查"识别不到 Apple 设备"的问题。2026-10-31 起持久化（用户原话：
    * "开启后就保持开启，重开应用需要再开一遍，太麻烦了"），由 AppPreferences
    * 在启动期读回。由 AppStorage 经 @StorageLink 跨窗口（关于子窗 ↔ 主窗）联动。
    */
-  @StorageLink(DEVELOPER_MODE_KEY) devMode: boolean = false;
+   @StorageLink(DEVELOPER_MODE_KEY) devMode: boolean = false;
+
+  /** 信任状态确认弹窗的回传（DeviceTrustWindow 写，这里 @Watch 消费）。 */
+  @Watch('on_device_trust_answer')
+  @StorageLink(DEVICE_TRUST_ANSWER_KEY) deviceTrustAnswer: string = '';
+   /** 开发者详细信息浮层是否展开（默认展开：开这个模式就是为了看信息）。 */
+   @State devDetailsExpanded: boolean = true;
   /**
    * 主窗口当前是否可见（EntryAbility 订阅 windowStageEvent 写入）。
    * ★ 不可见时**彻底停掉** 500ms 心跳 —— 见 APP_WINDOW_VISIBLE_KEY 的注释。
@@ -1283,10 +1380,19 @@ struct Index {
   private usbFdAttemptBusy: boolean = false;
   /** 失败后的冷却截止时间（Date.now() 毫秒）；冷却期内心跳不再发起。 */
   private usbFdRetryAt: number = 0;
+  /** 上一次插入检测看到的 Apple 设备名；用于识别「新插入」事件。 */
+  private lastPluggedApple: string = '';
+  private captureTransitioning: boolean = false;
+  private airplayTransitioning: boolean = false;
+  private stopQueuedAfterStart: boolean = false;
+  private lastEnvAppleCount: number = -1;
+  private lastEnvProbeMs: number = 0;
+  private lastDriverBindEnsureMs: number = 0;
   /** 普通失败（连接失败、fd 无效等）的冷却时长。 */
-  // 失败后的冷却。25 秒而不是 10：诊断窗口会被新一轮的记录推着走，太密的
-  // 轮次让"上一轮失败在哪一步"只存留几秒，截图都来不及。
-  private static readonly USB_FD_RETRY_MS: number = 25000;
+  // 原为 25 秒，理由是怕诊断窗口被新记录冲掉；现在诊断已做重复折叠，
+  // 且插线即时检测会主动清冷却，25 秒只会让「第一次尝试失败后」白等。
+  // 缩到 4 秒：设备刚插入时偶尔还没就绪，几秒后重试即可。
+  private static readonly USB_FD_RETRY_MS: number = 4000;
   // 配对**成功拿到 fd** 之后的再试间隔。
   //
   // 为什么成功分支也要冷却：native 侧只在"正在跑"时去重，一轮配对失败后
@@ -1299,11 +1405,36 @@ struct Index {
 
   // ── 设置项（对照原版各 ComboBox / Slider 的绑定） ──
   @State appMode: number = 1;
+  @State appModeTray: boolean = false;
+  @State settingsCategory: string = 'projection';
+  @State appVersionLabel: string = 'v1.8.6-pre3';
+  @State
+  @Watch('on_settings_tab_index_change')
+  settingsTabIndexes: number[] = [0];
+  @State settingsTabOptions: SegmentButtonOptions = SegmentButtonOptions.capsule({
+    buttons: [
+      { text: t_key('SettingsCategoryProjection') },
+      { text: t_key('SettingsCategoryControl') },
+      { text: t_key('SettingsCategoryApplication') },
+    ] as SegmentButtonItemTuple,
+    multiply: false,
+    fontColor: '#FFB7B7BC',
+    selectedFontColor: '#FFF5F5F7',
+    selectedBackgroundColor: '#FF479EF5',
+  });
+  @State mirroringAutoControlMode: number = 0;
+  @State controlInputModeIdx: number = 0;
+  @State statusBarItems: string[] = ['Resolution', 'FrameRate', 'PreviewRate', 'Latency', 'Audio', 'Battery', 'Temperature'];
+@State toolbarCustomized: boolean = false;
+@State toolbarItems: string[] = [];
+@State toolbarIconsOnly: boolean = false;
+@State hidePreviewToolbar: boolean = false;
+@State hidePreviewStatusBar: boolean = false;
   @State resolutionPreset: number = 0;
   @State frameRateIndex: number = 1;
   @State decoderPreference: number = 0;
   @State wirelessProfile: number = 1;
-  @State wirelessName: string = 'iPhoneMirror AirPlay';
+  @State wirelessName: string = 'Mirract AirPlay';
   /** AirPlay 接收端状态（每轮 poll_status 刷新）；null = 还没查过。 */
   @State airplay: AirPlayStatus | null = null;
   /** AirPlay 实测解码帧率（fps，EMA 平滑；0 = 无样本）。UI 显示用，见 poll_status。 */
@@ -1318,7 +1449,7 @@ struct Index {
   @State videoRxRate: number = 0;
   private prevAirplayVideoFrames: number = -1;
   private prevAirplayVideoMs: number = 0;
-  @State usbMode: number = 0;
+  @State usbMode: number = 1;
   /**
    * 界面语言档位。
    *
@@ -1348,6 +1479,8 @@ struct Index {
 
   private xcController: XComponentController = new XComponentController();
   private statsTimer: number = -1;
+  /** mDNS pump 定时器：与 AirPlay 接收端生命周期绑定，独立于窗口可见性。 */
+  private mdnsTimer: number = -1;
   private surfaceAttached: boolean = false;
   /**
    * 上一次成功挂载的 surfaceId。
@@ -1416,11 +1549,15 @@ struct Index {
   // ───────────────────────── 生命周期 ─────────────────────────
 
   aboutToAppear(): void {
+    this.register_window_chrome_sync();
     // themeIndex 已是 @StorageLink：它的真值来自 AppStorage（启动时由
     // EntryAbility 从磁盘读入，见 load_theme_preference），这里只按它算一次方案，
     // **不要**再回写 —— 回写会用本地默认值把已保存的偏好覆盖掉。
     recomputeThemeScheme();
     this.appContext = getContext(this);
+    this.load_v186_prefs();
+    this.refresh_segment_tab_options();
+    this.load_app_version_label();
     // mDNS 广播需要 UIAbilityContext（@ohos.net.mdns 的 addLocalService 要它）。
     // getContext(this) 在 UIAbility 里拿到的就是 UIAbilityContext。
     airPlayMdns.attach(this.appContext as common.UIAbilityContext);
@@ -1478,6 +1615,20 @@ struct Index {
     }
     this.statsTimer = setInterval((): void => {
       this.poll_status();
+      // ★ 插线即时响应 ★
+      // 不等 2 秒那轮 refresh：getDevices() 是廉价只读调用，500ms 内就能
+      // 发现新插入的 Apple 设备。设备「从无到有」时清掉上一轮的失败冷却
+      // 并立刻开 fd 通道，让「信任此电脑」弹窗在插线瞬间就发出去。
+      if (this.devicePollTicks % 2 === 0) {
+        const plugged: string = detect_apple_device_now();
+        if (plugged !== this.lastPluggedApple) {
+          this.lastPluggedApple = plugged;
+          if (plugged.length > 0 && !this.has_capture_session()) {
+            this.usbFdRetryAt = 0;
+            this.attempt_usb_fd_channel();
+          }
+        }
+      }
       // 设备清单：原版 2 秒一次。插上数据线后界面必须在这个周期内认出设备 ——
       // 认不出就没有选中项，「开始投屏」会一直是灰的（原版靠同一个定时器刷新）。
       this.devicePollTicks += 1;
@@ -1497,6 +1648,33 @@ struct Index {
   }
 
   /**
+   * 启动 mDNS pump 定时器：与 AirPlay 接收端生命周期绑定，独立于窗口可见性。
+   * ★ 先停旧实例保证幂等：AirPlay 启停路径可能重复调用。
+   * ★ airplay_running() 为 false 时不启动：避免接收端没开时也在空转。
+   */
+  private start_mdns_pump_timer(): void {
+    this.stop_mdns_pump_timer();
+    if (!this.airplay_running()) {
+      return;
+    }
+    this.mdnsTimer = setInterval((): void => {
+      try {
+        airPlayMdns.pump();
+      } catch (error) {
+        const failure = error as BusinessError;
+        console.warn('iPhoneMirror mDNS pump failed:', failure.message);
+      }
+    }, 500);
+  }
+
+  private stop_mdns_pump_timer(): void {
+    if (this.mdnsTimer >= 0) {
+      clearInterval(this.mdnsTimer);
+      this.mdnsTimer = -1;
+    }
+  }
+
+  /**
    * windowVisible 变化回调（@Watch）：
    *   不可见 → 停心跳（最小化后不再空转，也不抢恢复动画的 CPU）；
    *   重新可见 → 重启心跳。
@@ -1510,6 +1688,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.unregister_window_chrome_sync();
     // 退出前两件收尾，顺序不能颠倒：
     //   ① 先退出接管 —— 它会把按下的鼠标键/键盘帽全部放掉，否则 iPhone 侧
     //      会以为用户还按着不放（一直拖动）；
@@ -1543,6 +1722,7 @@ struct Index {
     // 下次进入应用再启动会失败。
     airplayStop();
     airPlayMdns.clear();
+    this.stop_mdns_pump_timer();
     // ★ 后台长时任务（DATA_TRANSFER）也必须在这里释放：申请它的唯一理由是
     //   "切到后台时 AirPlay/mDNS 线程还要跑"，而这里采集与接收端都已经停了，
     //   留着它只会把常驻通知一直挂在状态栏、并占着系统的长时任务名额。
@@ -1600,6 +1780,12 @@ struct Index {
       // preview hitch」）—— 重开 usbmux 会让预览可见地卡一下，而正在投屏的手机
       // 本来也已经离开普通 usbmux。
       list = refreshDevices();
+      // 系统 USB 已明确看不到 Apple 设备时，native 注册表 / 驱动扩展可能还残留
+      // 幽灵 USB 记录（真机拔线后 DDK 枚举有缓存延迟）。以系统枚举为准清掉
+      // USB 项，避免「拔线后列表不消失」；查询本身失败时不介入，防止误清。
+      if (this.usbHostOk && this.usbHostAppleCount === 0 && list.length > 0) {
+        list = list.filter((d: DeviceInfo): boolean => d.connectionType !== 'USB');
+      }
     }
 
     // StableDeviceSelection.ChooseUdid 的三段回落，顺序照搬。
@@ -1627,8 +1813,13 @@ struct Index {
     if (retained === null) {
       // 清单彻底空下来：清空选中（原版 SetSelectedDevice(null)）⇒ 「开始投屏」随之变灰。
       this.clear_selection();
-      // Strings: EnvironmentNeedsApple
-      this.driverState = '需要启动 Apple 设备服务并连接 iPhone 或 iPad。';
+      // 鸿蒙没有 Windows 上的 Apple Mobile Device Service；「需要启动 Apple
+      // 设备服务」是上游 WPF Strings 逐字搬来的，纯误导（真机现场：系统 USB
+      // 与 DDK 全绿、设备却进不了列表）。这里如实区分「看得到但枚举不到」
+      // 与「真的没插线」两种情况。
+      this.driverState = this.usbHostAppleCount > 0
+        ? '系统 USB 已发现 iPhone，但设备列表为空（详见开发者详细信息）。'
+        : '未发现设备：请连接 iPhone 或 iPad 并解锁。';
       if (report_empty) {
         this.hint = `未发现设备：${lastError()}`;
       }
@@ -1795,15 +1986,28 @@ struct Index {
       // 2026-09-19 10:14:58 那次崩溃就是 bindDevice 同步抛 BusinessError，异常从这里
       // 一路冒到 aboutToAppear，框架判定 uncatchable ⇒ 进程被杀（寿命 1 秒）。这里
       // 保的是"任何 UI 心跳路径上的异常都不许杀死 App"，具体原因仍由 binder 记账。
-      try {
-        ensure_usb_driver_bound();
-      } catch (error) {
-        const failure: BusinessError = error as BusinessError;
-        // Strings: DriverBindCrashGuard
-        this.usbDriverBindNote =
-          `绑定外部设备驱动时抛出未捕获异常（${failure.code}）：${failure.message}`;
+      const nowBindMs: number = Date.now();
+      if (nowBindMs - this.lastDriverBindEnsureMs >= 5000) {
+        this.lastDriverBindEnsureMs = nowBindMs;
+        try {
+          ensure_usb_driver_bound();
+        } catch (error) {
+          const failure: BusinessError = error as BusinessError;
+          // Strings: DriverBindCrashGuard
+          this.usbDriverBindNote =
+            `绑定外部设备驱动时抛出未捕获异常（${failure.code}）：${failure.message}`;
+        }
       }
     }
+    // DDK 枚举与描述符读取走同步 USB IPC：仅在 Apple 设备插拔数量变化或每 10s 兜底重读，
+    // 避免每 2s 在 UI 线程阻塞读取 USB 描述符造成周期性卡顿。
+    const nowEnvMs: number = Date.now();
+    if (this.usbHostAppleCount === this.lastEnvAppleCount &&
+      nowEnvMs - this.lastEnvProbeMs < 10000) {
+      return;
+    }
+    this.lastEnvAppleCount = this.usbHostAppleCount;
+    this.lastEnvProbeMs = nowEnvMs;
     const environment: EnvironmentDiagnostics = getEnvironment();
     if (environment.status !== 0) {
       // 取不到就说取不到。把空串当"没问题"显示，正是这类诊断最容易犯的假成功。
@@ -1849,7 +2053,27 @@ struct Index {
     this.selectedSnapshot = null;
   }
 
+  /** 信任状态确认弹窗：用户回答后立刻重新枚举，别让反馈只停在文案上。 */
+  on_device_trust_answer(): void {
+    const answer: string = this.deviceTrustAnswer;
+    if (answer.length === 0) {
+      return;
+    }
+    // 先清空再处理，避免 @Watch 递归；清空那次回调会在上面直接 return。
+    AppStorage.setOrCreate<string>(DEVICE_TRUST_ANSWER_KEY, '');
+    this.hint = answer === 'trusted'
+      ? '已确认：出现信任提示并已点击「信任」，正在重新枚举设备'
+      : '已确认：此前已信任此电脑，正在重新枚举设备';
+    this.refresh();
+  }
+
   poll_status(): void {
+    // 开发者详细信息独立窗口的数据源：只在 devMode 开启时生成，避免每轮
+    // 白白拼几十行文本。AppStorage 跨窗口联动，那边 @StorageLink 实时读。
+    if (this.devMode) {
+      AppStorage.setOrCreate<string>(DEV_DETAILS_TEXT_KEY, this.developer_details_text());
+    }
+
     // 子窗口打开失败的原因（由 SubWindowHost.open 写进 AppStorage）。放在最前面：
     // 它与采集状态无关，不能被下面任何早退（state 缺失 / state < 0）吞掉。
     this.sync_window_error();
@@ -1885,19 +2109,10 @@ struct Index {
     // （按钮状态行会写成「命令总线未接通」，那是如实报告缺口，不是功能）。
     this.sync_projection_commands();
 
-    // 无线链路：先把待广播/待注销的服务消化掉，再取一次状态。
-    // 放在采集状态之前，mDNS 的成败不会因为采集查询提前 return 而漏报。
-    // mDNS 这边抛异常也不能把后面的状态读取带崩——否则整个界面会永远停在
-    // 上一帧（曾经就是这么表现成「状态行卡在正在读取…」的）。
-    try {
-      airPlayMdns.pump();
-    } catch (error) {
-      const failure = error as BusinessError;
-      console.warn('iPhoneMirror mDNS pump failed:', failure.message);
-    }
+
     // ★ 只在快照**真的变了**时才换 @State 的引用：换了引用 = 整树重渲染，
     //   而空闲时（没在投屏）这一整包字段一个都不会变，没必要每秒重建两次。
-    const apFresh: AirPlayStatus | null = airplayGetStatus();
+    const apFresh: AirPlayStatus | null = this.airplayTransitioning ? this.airplay : airplayGetStatus();
     if (!status_snapshot_equal(this.airplay, apFresh)) {
       this.airplay = apFresh;
     }
@@ -1913,17 +2128,20 @@ struct Index {
           if (dtSec >= 0.2) {
             const instant: number = (apNow.decodedFrames - this.prevAirplayDecoded) / dtSec;
             if (instant >= 0 && instant < 240) {
-              this.airplayFps = this.airplayFps > 0
+              const emaFps: number = this.airplayFps > 0
                 ? (this.airplayFps * 0.7 + instant * 0.3)
                 : instant;
+              this.airplayFps = Math.round(emaFps * 10) / 10;
             }
             // ★ 收包率：videoFrames 差分 = iPhone 实际发来多少。与 airplayFps 对比：
             //   两者相等 ⇒ 已拿满；videoRxRate > airplayFps ⇒ 我们侧丢帧。
             const rxInstant: number = (apNow.videoFrames - this.prevAirplayVideoFrames) / dtSec;
             if (rxInstant >= 0 && rxInstant < 240) {
-              this.videoRxRate = this.videoRxRate > 0
+              const emaRx: number = this.videoRxRate > 0
                 ? (this.videoRxRate * 0.7 + rxInstant * 0.3)
                 : rxInstant;
+              this.videoRxRate = Math.round(emaRx * 10) / 10;
+              this.apply_mirroring_auto_control();
             }
           }
         }
@@ -1941,7 +2159,7 @@ struct Index {
       }
     }
     // 同上：USB 采集状态空闲时也不变，别用"新对象"骗 ArkUI 重建整棵树。
-    const capFresh: CaptureStatus | null = getCaptureStatus();
+    const capFresh: CaptureStatus | null = this.captureTransitioning ? this.capture : getCaptureStatus();
     if (!status_snapshot_equal(this.capture, capFresh)) {
       this.capture = capFresh;
     }
@@ -1962,7 +2180,7 @@ struct Index {
     //   排障无从下手（本轮现场就是这么丢的：iPhone 不弹信任框，失败后诊断区空白）。
     //   原意图（"不要把上一轮的记录当成本次结果"）是对的，但清空的时机选错了：
     //   该在**发起新一轮时**清，而不是在"当前没有会话"时清。见 start()。
-    const diag: string = usbDiagnostics();
+    const diag: string = this.captureTransitioning ? this.usbDiagnostic : usbDiagnostics();
     if (diag.length > 0) {
       this.usbDiagnostic = diag;
     }
@@ -1972,7 +2190,7 @@ struct Index {
     // 指令，它必须随原生侧的进展实时变化（"正在请求…" → "请点信任" → "已信任"）。
     // 用"有内容才覆盖"的话，配对结束后那句结论会一直留在界面上，看起来像
     // 还在等；而新一轮配对开始时上一轮的结论也赖着不走。
-    const pairing: string = pairingStatus();
+    const pairing: string = this.captureTransitioning ? this.pairingHint : pairingStatus();
     if (pairing !== this.pairingHint) {
       this.pairingHint = pairing;
     }
@@ -2101,6 +2319,9 @@ struct Index {
   }
 
   start(): void {
+    if (this.captureTransitioning) {
+      return;
+    }
     if (!this.can_start()) {
       // 按钮此时是灰的（原版 Command CanExecute=false 连点都点不动）。真走到这里
       // 只能说明状态与按钮不同步，如实说出原因，不写"已请求开始投屏"。
@@ -2115,33 +2336,60 @@ struct Index {
     this.usbDiagnostic = '';
     // 走 with_options 而不是 startCapture(udid)：有线投屏模式、解码器偏好、色彩偏好
     // 在 C ABI 里只有这一条入口（没有对应 setter），不带就等于没选。
-    const result: number = startCaptureWithOptions(this.selectedUdid, this.capture_options());
-    if (result === 0) {
-      this.hint = '已请求开始投屏';                        // Strings: StartRequested
-      this.usbDiagnostic = usbDiagnostics();
-      // 建好会话后立刻把画面调节重新推一次。with_options 换掉了 Core 的整个
-      // preferences 结构（含 brightness/contrast/saturation/gamma 四项），不补这一下，
-      // 用户在开始投屏前调好的画面对比度/饱和度会在这一瞬间被打回默认值。
-      setImageAdjustments(this.appliedAdjustments[0], this.appliedAdjustments[1],
-        this.appliedAdjustments[2], this.appliedAdjustments[3]);
-    } else {
-      // 同步失败时状态机可能一直停在 Idle，poll_status 那条路径不会来读诊断，
-      // 所以这里显式取一次 —— 否则"点了开始就失败"会是完全无信息的一次失败。
-      this.hint = `开始投屏失败：${lastError()}`;          // Strings: StartFailedFormat
-      this.usbDiagnostic = usbDiagnostics();
-    }
+    // USB 配对与 QuickTime 握手在 NAPI worker 线程异步执行，UI 线程立即返回不冻结。
+    this.captureTransitioning = true;
+    startCaptureWithOptionsAsync(this.selectedUdid, this.capture_options())
+      .then((result: number): void => {
+        this.captureTransitioning = false;
+        if (result === 0) {
+          this.hint = '已请求开始投屏';                        // Strings: StartRequested
+          this.usbDiagnostic = usbDiagnostics();
+          setImageAdjustments(this.appliedAdjustments[0], this.appliedAdjustments[1],
+            this.appliedAdjustments[2], this.appliedAdjustments[3]);
+        } else {
+          this.hint = `开始投屏失败：${lastError()}`;          // Strings: StartFailedFormat
+          this.usbDiagnostic = usbDiagnostics();
+          this.launch_subwindow((ctx: common.Context): void => { show_capture_error(ctx, t_key('CaptureNoticeErrorBadge'), '', this.hint + ' ' + this.usbDiagnostic, false); });
+        }
+        const queuedStop: boolean = this.stopQueuedAfterStart;
+        this.stopQueuedAfterStart = false;
+        if (queuedStop) {
+          this.stop();
+        } else {
+          this.poll_status();
+        }
+      })
+      .catch((): void => {
+        this.captureTransitioning = false;
+        this.stopQueuedAfterStart = false;
+        this.hint = `开始投屏失败：${lastError()}`;
+      });
   }
 
   /** 停止采集。返回 ABI 的 Result 码（0 = Ok）—— 「切模式重启」那条路径要拿它判断。 */
   stop(): number {
     this.userInitiatedStop = true;
-    const result: number = stopCapture();
-    if (result === 0) {
-      this.hint = '投屏已停止，会话资源已释放';            // Strings: StopSessionReleased
-    } else {
-      this.hint = `停止投屏失败：${lastError()}`;          // Strings: StopFailedFormat
+    if (this.captureTransitioning) {
+      this.stopQueuedAfterStart = true;
+      return 0;
     }
-    return result;
+    // 停机线程 join 与 USB 配置恢复放到 NAPI worker 线程，期间 poll_status 不抢锁。
+    this.captureTransitioning = true;
+    stopCaptureAsync()
+      .then((result: number): void => {
+        this.captureTransitioning = false;
+        if (result === 0) {
+          this.hint = '投屏已停止，会话资源已释放';            // Strings: StopSessionReleased
+        } else {
+          this.hint = `停止投屏失败：${lastError()}`;          // Strings: StopFailedFormat
+        }
+        this.poll_status();
+      })
+      .catch((): void => {
+        this.captureTransitioning = false;
+        this.hint = `停止投屏失败：${lastError()}`;
+      });
+    return 0;
   }
 
   /** XComponent onLoad 时 surface 已就绪，surfaceId 由 controller 同步取回。 */
@@ -2211,8 +2459,7 @@ struct Index {
    */
   minimize_window(): void {
     try {
-      const ctx: common.Context = this.getUIContext().getHostContext() as common.Context;
-      window.getLastWindow(ctx).then((win: window.Window): void => {
+      this.get_main_window().then((win: window.Window): void => {
         win.minimize().catch((error: BusinessError): void => {
           console.warn('iPhoneMirror minimize failed:', error.message);
         });
@@ -2456,6 +2703,42 @@ struct Index {
   }
 
   decode_status_text(): string {
+    // 完全照搬上游 MainViewModel.GetCaptureStatusText(status, wireless) 的状态键映射。
+    const ap: AirPlayStatus | null = this.airplay;
+    const status: CaptureStatus | null = this.capture;
+    if (ap !== null && ap.running !== 0 && ap.clients > 0) {
+      if (ap.videoDecodeErrors > 0) {
+        return t_key('CaptureError');
+      }
+      // upstream: status.IsVideoFramePending -> CaptureWaitingFirstFrame
+      if (ap.decodedFrames === 0) {
+        return t_key('CaptureWaitingFirstFrame');
+      }
+      // upstream: "AirPlay video paused" / "AirPlay video stalled"
+      if (ap.videoRxStaleMs > 5000) {
+        return t_key('WirelessVideoStalled');
+      }
+      // upstream: Streaming + wireless -> WirelessStreaming
+      return t_key('WirelessStreaming');
+    }
+    if (status === null) {
+      return t_key('CaptureIdle');
+    }
+    switch (status.state) {
+      case 1: return t_key('CaptureActivating');      // ActivatingUsb
+      case 2: return t_key('CaptureWaitingDevice');   // WaitingForDevice
+      case 3: return t_key('CaptureHandshaking');     // Handshaking
+      case 4: return t_key('CaptureStreaming');       // Streaming
+      case 5: return t_key('CaptureStopping');        // Stopping
+      case 6: return t_key('CaptureStopped');         // Stopped
+      case 7: return t_key('CaptureError');           // Error
+      case 0:
+      default: return t_key('CaptureIdle');           // Idle
+    }
+  }
+
+  // 本地详细解码/渲染诊断账本：仅供开发者详情与开发者模式诊断查看，不进原版状态栏。
+  decode_debug_detail_text(): string {
     // AirPlay 路径：用视频帧/解码帧/错误数三个指标判断，USB 路径才看 capture.state。
     const ap: AirPlayStatus | null = this.airplay;
     if (ap !== null && ap.running !== 0 && ap.clients > 0) {
@@ -2607,140 +2890,25 @@ struct Index {
    * 包括"广播失败"和"已连接并实时解码镜像"。
    */
   wireless_applied_text(): string {
-    // Strings: WirelessReceiverReading
+    // 完全照搬上游 WirelessReceiverController.GetStatusText()（WirelessStatus）：
+    //   !Running && StartError 非空 -> Format("StartFailedFormat", StartError)
+    //   !Running                   -> Get("WirelessNotStarted")
+    //   !Ready                     -> Get("WirelessStarting")
+    //   Ready                      -> Format("WirelessRunningWithBackendFormat", backendLabel, receiverName)
     const ap: AirPlayStatus | null = this.airplay;
-    if (ap === null) {
-      return '接收端状态：正在读取…';
-    }
-    if (ap.running === 0) {
-      // Strings: WirelessReceiverIdleFormat
-      return `接收端未启动（声明 ${WIRELESS_PROFILE_LABELS[this.wirelessProfile]}）`;
-    }
-    // 关键分支：原生响应器没起来 → iPhone 必然搜不到。把原因摆出来，别再谎称"已在广播"。
-    if (ap.mdnsActive === 0) {
-      const reason: string = ap.mdnsError.length > 0
-        ? ap.mdnsError
-        : '原生 mDNS 响应器启动失败（无更多错误信息）';
-      return `mDNS 广播未生效：${reason}；已退回 @ohos.net.mdns，但该设备不把记录发到网上，iPhone 搜不到属正常`;
-    }
-    // 响应器活着、但运行中判到异常（目前只有"宣告风暴熔断"一种）：也必须说出来，
-    // 否则界面会继续显示"已在广播"，而实际上已经停止发包了。
-    if (ap.mdnsError.length > 0) {
-      return `广播异常：${ap.mdnsError}`;                    // Strings: WirelessMdnsStormThrottled
-    }
-    // 后台保活没拿到：App 一切到后台进程就被冻结，响应器随之停摆。
-    // 这是"App 里看一切正常、一拿 iPhone 就搜不到"的头号嫌疑，必须优先报出来。
-    if (this.keepAliveError.length > 0) {
-      return `后台保活未生效：${this.keepAliveError} → App 切到后台后 iPhone 会搜不到，请保持本窗口在前台`;
-    }
-    if (ap.mdnsFailed > 0) {
-      const reason: string = ap.lastError.length > 0 ? ap.lastError : '未知原因';
-      return `mDNS 广播失败：${reason}`;                    // Strings: WirelessMdnsFailedFormat
-    }
-    if (ap.mdnsPending > 0 || ap.mdnsRegistered === 0) {
-      return '接收端已启动，正在向局域网广播…';              // Strings: WirelessMdnsPublishing
-    }
-    // 广播着却没有本机 IPv4 → A 记录写不出来，iPhone 拿不到地址。
-    // 这种"看着在广播、其实解析不到"的状态必须单独说，不能混进正常文案里。
-    if (ap.mdnsLocalIp.length === 0) {
-      return '已在广播服务名，但没解析到本机 IPv4（A 记录为空）→ iPhone 搜到也连不上，请先确认本机 Wi-Fi 已连上';
-    }
-    if (ap.clients > 0) {
-      // 视频解码已接入（Task 26）：收到帧即送 OH_VideoDecoder 解码并 present 到预览窗口。
-      // 现在叠加两路指标区分"连上但黑屏"的几种病：
-      //   videoFrames > 0 但 decodedFrames == 0      → 解码器没产出像素（超时/错误/SPS 没配上）
-      //   decodedFrames 稳步上涨                    → 解码链路 OK，画面应出
-      //   videoDecodeErrors > 0                     → OH_VideoDecoder 主动 OnError，必须报原因
-      const decodeErr: string = ap.videoDecodeErrors > 0
-        ? ` · 解码器 OnError×${ap.videoDecodeErrors}（${ap.videoDecoderLastError}）`
-        : '';
-      // 「解码跟不上收包」的直接证据。区别于 OnError：解码器没坏，只是不够快 ——
-      // 卡顿到底是网络、解码还是渲染，靠这一个计数就能先分掉一类。
-      const dropNote: string = ap.videoQueueDropped > 0
-        ? ` · 解码滞后丢弃 ${ap.videoQueueDropped} 包`
-        : '';
-      const audioNote: string = ` · ${this.airplay_audio_text(ap)}`;
-      // 渲染链诊断：解码器解出帧却仍黑屏时，这是区分"解码器"与"渲染器/着色器"
-      // 的唯一窗口。presentCalls>0 而 drawOk=0 ⇒ 渲染器把每帧都丢了（看
-      // dropNoDisplay / swapFailures / makeCurrentFailures）；attached=0 ⇒ surface 没挂上。
-      // ★ 1.0.65 新增：此前这条数据已通过 NAPI 发出（previewDiag），但状态行从未
-      //   读取它，于是"改了着色器后直接不显示"这类**渲染侧**回归一直被误读成
-      //   "解码链未通"，排查方向整个错。现在把它补进判读。
-      const pr: PreviewRendererDiag = ap.previewDiag;
-      let renderNote: string = '';
-      if (pr) {
-        if (pr.attached === 0 && pr.attachCalls > 0) {
-          renderNote = ` · 预览未挂载(surface未就绪${pr.reattachAttempts > 0 ? '·已自愈重试' + pr.reattachAttempts + '次' : ''})`;
-          if (pr.lastError.length > 0) renderNote += `：${pr.lastError}`;
-        } else if (pr.presentCalls > 0 && pr.drawOk === 0) {
-          renderNote = ` · 解码有帧但预览0次上屏(draw=${pr.drawCalls}/swap失败${pr.swapFailures}/makeCurrent失败${pr.makeCurrentFailures}`;
-          if (pr.dropNoDisplay > 0) renderNote += `·未挂载丢帧${pr.dropNoDisplay}`;
-          renderNote += ')';
-        }
+    if (ap === null || ap.running === 0) {
+      if (ap !== null && ap.mdnsError.length > 0) {
+        return t_format('StartFailedFormat', ap.mdnsError);
       }
-      if (ap.videoFrames > 0 && ap.decodedFrames === 0) {
-        // 解码器没产出，但 raop 视频帧在来 → 链路某段不通，必须讲清楚。
-        // ★ 把断点判据直接摊在状态行上：一张截图就能定位，不用再翻镜像面板。
-        //   三段式判读：
-        //   参数集=0                     → 解码器从未配置（SPS/PPS 没来，
-        //                                  数据帧在 ProcessMirrorPacket 里被静默丢）
-        //   参数集>0 · 真推=0            → configure 之后一个 input_buffer 都没拿到
-        //   真推>0 · 回调=0 / 有像素=0   → 解码器收了帧但不吐（档位/尺寸/喂帧方式）
-        const d: DecoderDiag = ap.decoderDiag;
-        // ★ 参数集本体：00000001 67… = SPS 开头（正常）；…28… = 只有 PPS，SPS 缺席。
-        //   这一格是 1.0.45 新增的最关键证据 —— 上一轮黑屏的根就在这里。
-        const cfgHead: string =
-          `集头=` + d.configHeadB03.toString(16).padStart(8, '0') +
-          ' ' + d.configHeadB47.toString(16).padStart(8, '0');
-        // NAL 账本：slice 在涨而 IDR 恒 0 = 一直等不到关键帧；
-        //           slice/IDR 都是 0 且 none 在涨 = 帧里压根没有 H.264 结构。
-        const nalNote: string =
-          `slice${ap.videoNalSlice}/IDR${ap.videoNalIdr}/SPS${ap.videoNalSps}/PPS${ap.videoNalPps}/无NAL${ap.videoNalNone}`;
-        const paramNote: string =
-          `补全参数集帧内${ap.videoParamFromFrames}/包内${ap.videoParamFromConfig}` +
-          `·重配${ap.videoParamReconfigures}` +
-          (ap.videoWaitingParam > 0 ? `·缺集待解${ap.videoWaitingParam}` : '') +
-          // ★ 配置包只有 PPS、没有 SPS = **上游给的参数集本身残缺**，不是我们的
-          //   解码器/丢帧策略问题。此前这条只表现为"缺集待解 N"，看不出区别。
-          (ap.videoParamPpsOnly > 0
-            ? `、★配置包只有PPS没有SPS(${ap.videoParamPpsOnly}次·上游参数集残缺)` : '');
-        const readout: string =
-          `参数集${ap.videoConfigPackets}` +
-          ` · 真推${d.pushedInputs}/回调${d.outputCallbacks}/有像素${d.outputWithPixels}` +
-          ` · 太小${d.outputTooSmall} · SPS失败${d.spsParseFailures}` +
-          ` · cfg=${d.lastConfigWidth}x${d.lastConfigHeight}` +
-          ` · 档${d.strategy}/4换${d.strategySwitches} · 丢${ap.videoQueueDropped}` +
-          ` · ${nalNote} · ${paramNote} · ${cfgHead}`;
-        // ★ 收包停滞读数必须在这里出现：这一支正是"帧数停住不动"的场景，
-        //   没有它就只能猜"iPhone 停发"还是"我们收包线程卡死"。
-        const rxNote: string = this.airplay_rx_stale_text(ap);
-        // ★ 1.0.63：补一行"无 IDR 流"的明确提示 —— 当入队侧截短 + IDR
-        //   计数恒为 0 时，告诉我们这条流得在 iPhone 控制中心重连，画面才
-        //   能出来。看 decodingNote 比看 readout 那堆数字快得多。
-        const noIdrHint: string = ap.videoDemandIdrAfterReconfig > 0
-          ? ' · ⚠️ 配置包无 IDR：可在 App 内点「应用/停止」重连，或去 iPhone 控制中心重新点一次屏幕镜像'
-          : '';
-        return `iPhone 已连接 · 已收 ${ap.videoFrames} 帧但解码器 0 帧输出（解码链未通）` +
-          ` · ${readout}${decodeErr}${rxNote}${audioNote}${noIdrHint}${renderNote}`;
-      }
-      // 解码器在出帧、但渲染器一次都没画成功 ⇒ 画面必然黑，根因在渲染侧
-      // （着色器编译失败 / EGL 上下文没落到渲染线程 / surface 尺寸为 0）。
-      // 这正是"改了着色器后画面直接不显示"那类回归的判定位：此前没有这一支，
-      // 这类情况会被上面的 happy-path 误报成"实时镜像中"，属典型"假成功"。
-      if (pr && ap.decodedFrames > 0 && pr.drawOk === 0) {
-        return `iPhone 已连接 · 解码器在出帧(${ap.decodedFrames})但预览 0 次上屏（渲染器/着色器问题）` +
-          ` · ${renderNote}${decodeErr}${this.airplay_rx_stale_text(ap)}${audioNote}`;
-      }
-      return `iPhone 已连接 · 实时镜像中（已收 ${ap.videoFrames} 帧 / 解码 ${ap.decodedFrames} 帧）`
-        + `${dropNote}${decodeErr}${this.airplay_rx_stale_text(ap)}${audioNote}`
-        + `${this.video_rx_rate_note()}`;
+      return t_key('WirelessNotStarted');
     }
-    // 已确认广播中：把应答里用的本机 IP 与已应答查询数摊给用户，便于排查"搜到连不上"——
-    // 之前那次就是 A 记录里的 IP 写死成了 iPhone 自己，导致它点到自己连不上。
-    const ipNote: string = ap.mdnsLocalIp.length > 0 ? ` · 本机 ${ap.mdnsLocalIp}` : '';
-    const answeredNote: string = ` · 已应答 ${ap.mdnsAnswered} 次查询`;
-    return `已在局域网广播（RAOP ${ap.raopPort} / AirPlay ${ap.airplayPort}）${ipNote}${answeredNote}，等待 iPhone 连接`;
+    if (ap.mdnsRegistered === 0) {
+      return t_key('WirelessStarting');
+    }
+    const name: string = this.wirelessName.length > 0 ? this.wirelessName : 'Mirract AirPlay';
+    return t_format('WirelessRunningWithBackendFormat', t_key('WirelessBackendOriginal'), name);
   }
+
 
   /**
    * 收包率 vs 解码率（注脚）。两者一致 ⇒ 已拿满；
@@ -2890,7 +3058,7 @@ struct Index {
       + ` · 出向组播网卡 ${iface} · 最近被应答的查询来自 ${from}${dropped}`
       + `\n已宣告服务：${ap.mdnsServices}`
       + `\n查询分类：${ap.mdnsQueryCounts}`
-      + `\n最近一条查询：${ap.mdnsLastQuery}`
+      + `\n最近一条查询：${ap.mdnsLastQuery}` + '\n' + this.decode_debug_detail_text()
       + audioDiag;
   }
 
@@ -2898,35 +3066,356 @@ struct Index {
    * 「应用 / 停止」按钮：真开关 AirPlay 接收端。
    * 改名或改分辨率时必须先停再起，否则新名字不会重新广播（mDNS 记录是旧的）。
    */
+  private uiPrefs: preferences.Preferences | null = null;
+  private autoControlSessionTried: boolean = false;
+
+  private async ensure_ui_prefs(): Promise<preferences.Preferences | null> {
+    if (this.uiPrefs !== null) return this.uiPrefs;
+    const ctx: common.Context = this.appContext !== null ? this.appContext : getContext(this);
+    try {
+      this.uiPrefs = await preferences.getPreferences(ctx, 'mirract_ui_prefs');
+    } catch (e) {
+      this.uiPrefs = null;
+    }
+    return this.uiPrefs;
+  }
+
+  private save_ui_pref(key: string, val: preferences.ValueType): void {
+    this.ensure_ui_prefs().then((p: preferences.Preferences | null): void => {
+      if (p !== null) {
+        p.putSync(key, val);
+        p.flush();
+      }
+    });
+  }
+
+  private async load_v186_prefs(): Promise<void> {
+    const p: preferences.Preferences | null = await this.ensure_ui_prefs();
+    if (p === null) return;
+    try {
+      const cat: string = p.getSync('settingsCategory', 'projection') as string;
+      if (cat === 'projection' || cat === 'control' || cat === 'application') this.set_settings_category(cat);
+      const m: number = p.getSync('mirroringAutoControlMode', 0) as number;
+      if (m >= 0 && m <= 4) this.mirroringAutoControlMode = m;
+      const cm: number = p.getSync('controlInputModeIdx', 0) as number;
+      if (cm >= 0 && cm <= 3) this.controlInputModeIdx = cm;
+      const sbj: string = p.getSync('statusBarItems', '') as string;
+      if (sbj !== '') {
+        const arr: Object = JSON.parse(sbj);
+        if (Array.isArray(arr)) {
+          const clean: string[] = (arr as Object[]).filter((x: Object): boolean =>
+            typeof x === 'string' && ['Resolution', 'FrameRate', 'PreviewRate', 'Latency', 'Audio', 'Battery', 'Temperature'].indexOf(String(x)) >= 0
+          ).map((x: Object): string => String(x));
+          this.statusBarItems = clean;
+        }
+      }
+      const tbj: string = p.getSync('toolbarItems', '') as string;
+      if (tbj !== '') {
+        const tarr: Object = JSON.parse(tbj);
+        if (Array.isArray(tarr)) {
+          this.toolbarItems = (tarr as Object[]).map((x: Object): string => String(x));
+          this.toolbarCustomized = true;
+        }
+      }
+      this.toolbarIconsOnly = p.getSync('toolbarIconsOnly', false) as boolean;
+      this.hidePreviewToolbar = p.getSync('hidePreviewToolbar', false) as boolean;
+      this.hidePreviewStatusBar = p.getSync('hidePreviewStatusBar', false) as boolean;
+      this.hideInterfaceDescriptions = p.getSync('hideInterfaceDescriptions', false) as boolean;
+    } catch (e) {
+      // 偏好损坏时保持上游默认项
+    }
+  }
+
+  private mirroring_auto_options(): SelectOption[] {
+    const labels: string[] = [
+      t_key('MirroringAutoControlOff'),
+      t_key('MirroringAutoControlAutomatic'),
+      t_key('BluetoothControlLabel'),
+      t_key('WiredControlLabel'),
+      t_key('WirelessControlLabel')
+    ];
+    return labels.map((v: string): SelectOption => ({ value: v }));
+  }
+
+  private control_input_mode_options(): SelectOption[] {
+    const labels: string[] = [
+      t_key('ControlInputAuto'),
+      t_key('ControlInputDirect'),
+      t_key('ControlInputIndigo'),
+      t_key('ControlInputStream')
+    ];
+    return labels.map((v: string): SelectOption => ({ value: v }));
+  }
+
+  private application_mode_options(): SelectOption[] {
+    const labels: string[] = [
+      t_key('ApplicationModeLightweight'),
+      t_key('ApplicationModeComplete'),
+      t_key('ApplicationModeTray')
+    ];
+    return labels.map((v: string): SelectOption => ({ value: v }));
+  }
+
+  private current_device_label(): string {
+    for (const d of this.devices) {
+      if (d.udid === this.selectedUdid && d.name !== '') return d.name;
+    }
+    return 'iPhone';
+  }
+
+  private apply_mirroring_auto_control(): void {
+    if (this.mirroringAutoControlMode === 0) return;
+    const active: boolean = this.is_streaming() || this.airplay_mirroring();
+    if (!active) {
+      this.autoControlSessionTried = false;
+      return;
+    }
+    if (this.autoControlSessionTried) return;
+    this.autoControlSessionTried = true;
+    const rc = ReverseControlInput.shared();
+    if (rc.isEnabled()) return;
+    try {
+      rc.setEnabled(true);
+      rc.refreshChannel();
+    } catch (e) {
+      this.settingsStatus = String(e);
+    }
+  }
+
+  private show_reverse_control_status_now(): void {
+    const ctx: common.Context = this.appContext !== null ? this.appContext : getContext(this);
+    const rc = ReverseControlInput.shared();
+    const snap: RcStatusSnapshot = new RcStatusSnapshot();
+    const enabled: boolean = rc.isEnabled();
+    snap.mode = this.airplay_mirroring() ? 1 : 0;
+    snap.deviceName = this.selectedUdid !== '' ? this.current_device_label() : 'iPhone';
+    snap.stage = enabled ? 'Ready' : 'CheckingPermissions';
+    snap.description = rc.statusText();
+    snap.error = enabled ? '' : rc.errorText();
+    snap.failureDetails = enabled ? '' : rc.diagnosisText();
+    snap.isTerminal = enabled;
+    snap.canCancel = !enabled;
+    open_reverse_control_status(ctx, snap);
+  }
+
+  private open_toolbar_customize(statusBar: boolean): void {
+    const ctx: common.Context = this.appContext !== null ? this.appContext : getContext(this);
+    let initJson: string;
+    if (statusBar) {
+      initJson = JSON.stringify({ Items: this.statusBarItems, IconsOnly: false });
+    } else if (this.toolbarCustomized) {
+      initJson = JSON.stringify({ Items: this.toolbarItems, IconsOnly: this.toolbarIconsOnly });
+    } else {
+      initJson = default_toolbar_draft_json(false);
+    }
+    open_preview_toolbar_settings(ctx, statusBar, initJson,
+      (draftJson: string): void => { this.apply_toolbar_draft(draftJson, statusBar, false); },
+      (draftJson: string): boolean => { return this.apply_toolbar_draft(draftJson, statusBar, true); });
+  }
+
+  private apply_toolbar_draft(draftJson: string, statusBar: boolean, persist: boolean): boolean {
+    try {
+      const obj: Record<string, Object> = JSON.parse(draftJson) as Record<string, Object>;
+      const arr = obj['Items'];
+      if (!Array.isArray(arr)) return false;
+      const items: string[] = (arr as Object[]).map((x: Object): string => String(x));
+      if (statusBar) {
+        this.statusBarItems = items.filter((x: string): boolean =>
+          ['Resolution', 'FrameRate', 'PreviewRate', 'Latency', 'Audio', 'Battery', 'Temperature'].indexOf(x) >= 0);
+        if (persist) this.save_ui_pref('statusBarItems', JSON.stringify(this.statusBarItems));
+      } else {
+        this.toolbarItems = items;
+        this.toolbarCustomized = true;
+        this.toolbarIconsOnly = obj['IconsOnly'] === true;
+        if (persist) {
+          this.save_ui_pref('toolbarItems', JSON.stringify(items));
+          this.save_ui_pref('toolbarIconsOnly', this.toolbarIconsOnly);
+        }
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  private toolbar_order(): string[] {
+    if (this.toolbarCustomized) {
+      const known: string[] = [
+        'WirelessControlButton', 'UsbControlButton', 'BluetoothControlButton',
+        'QuickMediaOutputButton', 'QuickImageSettingsButton', 'QuickPreviewWindowButton',
+        'QuickScreenshotButton', 'QuickCopyScreenTextButton',
+        'QuickSendPreviewFilesButton', 'QuickFullScreenButton'
+      ];
+      return this.toolbarItems.filter((x: string): boolean => known.indexOf(x) >= 0);
+    }
+    // 上游 PreviewToolbarSettings.cs 的 DefaultItems 默认 6 项
+    return [
+      'UsbControlButton', 'WirelessControlButton', 'BluetoothControlButton',
+      'QuickPreviewWindowButton', 'QuickScreenshotButton', 'QuickFullScreenButton'
+    ];
+  }
+
+  private toolbar_btn_visible(catalogId: string): boolean {
+    return this.toolbar_order().indexOf(catalogId) >= 0;
+  }
+
+  private toggle_mirror_control(): void {
+    const rc = ReverseControlInput.shared();
+    try {
+      if (rc.isEnabled()) {
+        rc.setEnabled(false);
+        this.settingsStatus = rc.statusText();
+      } else {
+        rc.setEnabled(true);
+        rc.refreshChannel();
+      }
+      this.show_reverse_control_status_now();
+    } catch (e) {
+      this.settingsStatus = String(e);
+    }
+  }
+
+  private status_bar_label(item: string): string {
+    if (item === 'Resolution') return t_key('ResolutionLabel');
+    if (item === 'FrameRate') return t_key('FrameRateLabel');
+    if (item === 'PreviewRate') return t_key('PreviewRateLabel');
+    if (item === 'Latency') return t_key('LatencyLabel');
+    if (item === 'Audio') return t_key('AudioLabel');
+    if (item === 'Battery') return t_key('StatusBarBattery');
+    if (item === 'Temperature') return t_key('StatusBarTemperature');
+    return item;
+  }
+
+  private status_bar_value(item: string): string {
+    if (item === 'Resolution') return this.resolution_value();
+    if (item === 'FrameRate') {
+      if (this.airplay_mirroring()) {
+        if (this.videoRxRate > 0) return this.videoRxRate.toFixed(1);
+      } else {
+        const cap = this.capture;
+        if (cap !== null && cap.fps > 0) return cap.fps.toFixed(1);
+      }
+      return '—';
+    }
+    if (item === 'PreviewRate') {
+      const pv: string = this.fps_value();
+      const num: number = parseFloat(pv);
+      return Number.isFinite(num) && num > 0 ? num.toFixed(1) : (pv === '' ? '—' : pv);
+    }
+    if (item === 'Latency') return this.latency_value();
+    if (item === 'Audio') return this.audio_value();
+    return '—';
+  }
+
+  private status_bar_detail(item: string): string {
+    if (item === 'Resolution') return this.target_resolution_text();
+    if (item === 'FrameRate') return t_key('InputRateDescription');
+    if (item === 'PreviewRate') return 'fps';
+    if (item === 'Latency') return t_key('EndToEndLabel');
+    if (item === 'Audio') return '48 kHz PCM';
+    return t('未读取');
+  }
+
+  private open_tray_panel_now(): void {
+    const ctx: common.Context = this.appContext !== null ? this.appContext : getContext(this);
+    const opts: TrayPanelOptions = new TrayPanelOptions();
+    opts.mode = 2;
+    opts.selectedName = this.current_device_label();
+    opts.wirelessStatus = this.airplay_running() ? t('运行中') : t('已停止');
+    opts.onRestore = (): void => {
+      this.appModeTray = false;
+      this.appMode = 1;
+    };
+    opts.onSettings = (): void => {
+      this.set_settings_category('application');
+    };
+    opts.onModeChange = (mode: number): void => {
+      if (mode === 0) { this.appModeTray = false; this.appMode = 0; }
+      else if (mode === 1) { this.appModeTray = false; this.appMode = 1; }
+    };
+    open_tray_panel(ctx, opts);
+  }
+
+  private async send_files_to_device_flow(): Promise<void> {
+    const ctx: common.Context = this.appContext !== null ? this.appContext : getContext(this);
+    try {
+      const dp = new picker.DocumentViewPicker(ctx);
+      const opt = new picker.DocumentSelectOptions();
+      opt.maxSelectNumber = 20;
+      const uris: string[] = await dp.select(opt);
+      if (uris.length === 0) return;
+      const label: string = this.current_device_label();
+      const hasIpa: boolean = uris.some((u: string): boolean => u.toLowerCase().includes('.ipa'));
+      if (hasIpa) {
+        open_preview_ipa_action(ctx, label, uris, false, (action: PreviewIpaAction): void => {
+          if (action === PreviewIpaAction.Install) {
+            open_preview_ipa_install(ctx, label, this.selectedUdid, uris);
+          } else if (action === PreviewIpaAction.Transfer) {
+            open_preview_file_transfer(ctx, label, uris);
+          }
+        });
+      } else {
+        open_preview_file_transfer(ctx, label, uris);
+      }
+    } catch (e) {
+      const msg: string = String(e);
+      if (msg.indexOf('13900042') < 0 && !msg.toLowerCase().includes('cancel')) {
+        this.settingsStatus = msg;
+      }
+    }
+  }
+
   apply_wireless(): void {
+    if (this.airplayTransitioning) {
+      return;
+    }
     if (this.airplay_running()) {
-      airplayStop();
       airPlayMdns.clear();
       this.stop_keep_alive();
-      this.airplay = airplayGetStatus();
-      this.settingsStatus = 'AirPlay 接收端已停止';         // Strings: WirelessReceiverStopped
+      this.stop_mdns_pump_timer();
+      this.airplayTransitioning = true;
+      this.settingsStatus = '正在停止 AirPlay 接收端…';
+      airplayStopAsync()
+        .then((): void => {
+          this.airplayTransitioning = false;
+          this.airplay = airplayGetStatus();
+          this.settingsStatus = 'AirPlay 接收端已停止';         // Strings: WirelessReceiverStopped
+          this.poll_status();
+        })
+        .catch((): void => {
+          this.airplayTransitioning = false;
+          this.settingsStatus = 'AirPlay 接收端停止任务异常退出';
+        });
       return;
     }
 
-    const code: number = airplayStart(this.wirelessName, '');
-    if (code !== 0) {
-      const failed: AirPlayStatus = airplayGetStatus();
-      this.settingsStatus = `AirPlay 接收端启动失败：${failed.lastError}`;
-      return;
-    }
-    // 投屏期间必须保活：没有长时任务，App 一进后台进程就被系统冻结，
-    // mDNS 响应器线程随之停摆 —— 表现为"App 里看一切正常、一拿 iPhone 就搜不到"。
-    this.start_keep_alive();
-    // 立刻 pump 一轮：让"正在广播…"马上可见，而不是等下一个 500ms。
-    // 同样吞掉异常（publish 内部已逐条回报失败），别让 mDNS 把启动流程带崩。
-    try {
-      airPlayMdns.pump();
-    } catch (error) {
-      const failure = error as BusinessError;
-      console.warn('iPhoneMirror mDNS pump failed:', failure.message);
-    }
-    this.airplay = airplayGetStatus();
-    this.settingsStatus = 'AirPlay 接收端已启动，正在向局域网广播…';
+    this.airplayTransitioning = true;
+    this.settingsStatus = t_key('WirelessStarting');
+    airplayStartAsync(this.wirelessName, '')
+      .then((code: number): void => {
+        this.airplayTransitioning = false;
+        if (code !== 0) {
+          const failed: AirPlayStatus = airplayGetStatus();
+          this.airplay = failed;
+          this.settingsStatus = `AirPlay 接收端启动失败：${failed.lastError}`;
+          return;
+        }
+        // 投屏期间必须保活：没有长时任务，App 一进后台进程就被系统冻结。
+        this.start_keep_alive();
+        try {
+          airPlayMdns.pump();
+        } catch (error) {
+          const failure = error as BusinessError;
+          console.warn('iPhoneMirror mDNS pump failed:', failure.message);
+        }
+        this.start_mdns_pump_timer();
+        this.airplay = airplayGetStatus();
+        this.settingsStatus = 'AirPlay 接收端已启动，正在向局域网广播…';
+      })
+      .catch((): void => {
+        this.airplayTransitioning = false;
+        this.settingsStatus = 'AirPlay 接收端启动任务异常退出';
+      });
   }
 
   /**
@@ -2987,11 +3476,292 @@ struct Index {
    *   SettingsPanelToggle.IsActive  = showSettings;
    * 其余导航项（设备绑定器 / 输出 / 驱动 / 关于）**从不**被置为激活。
    */
-  private is_nav_active(key: string): boolean {
+private is_nav_active(key: string): boolean {
     if (key === 'mirroring') return this.showMirroringPanel;
     if (key === 'devices') return this.showDevicePanel;
     if (key === 'settings') return this.showControlPanel;
+    if (key === 'hub') return this.showDeviceHubPanel;
     return false;
+  }
+
+  private set_settings_category(cat: string): void {
+    this.settingsCategory = cat;
+    this.save_ui_pref('settingsCategory', cat);
+    const idx: number = cat === 'control' ? 1 : (cat === 'application' ? 2 : 0);
+    if (this.settingsTabIndexes.length !== 1 || this.settingsTabIndexes[0] !== idx) {
+      this.settingsTabIndexes = [idx];
+    }
+  }
+
+  private on_settings_tab_index_change(): void {
+    const first: number = this.settingsTabIndexes.length > 0 ? this.settingsTabIndexes[0] : 0;
+    const idx: number = first === 1 ? 1 : (first === 2 ? 2 : 0);
+    const cat: string = idx === 1 ? 'control' : (idx === 2 ? 'application' : 'projection');
+    if (this.settingsCategory !== cat) {
+      this.settingsCategory = cat;
+      this.save_ui_pref('settingsCategory', cat);
+    }
+  }
+
+  private refresh_segment_tab_options(): void {
+    this.settingsTabOptions = SegmentButtonOptions.capsule({
+      buttons: [
+        { text: t_key('SettingsCategoryProjection') },
+        { text: t_key('SettingsCategoryControl') },
+        { text: t_key('SettingsCategoryApplication') },
+      ] as SegmentButtonItemTuple,
+      multiply: false,
+      fontColor: this.themePalette().MUTED_TEXT,
+      selectedFontColor: this.themePalette().CAPTURE_ACTION_TEXT,
+      selectedBackgroundColor: this.themePalette().PRIMARY_ACTION,
+    });
+    const sIdx: number = this.settingsCategory === 'control' ? 1 : (this.settingsCategory === 'application' ? 2 : 0);
+    if (this.settingsTabIndexes.length !== 1 || this.settingsTabIndexes[0] !== sIdx) {
+      this.settingsTabIndexes = [sIdx];
+    }
+  }
+
+  missing_backend(featureLabel: string): void {
+    this.show_coming_soon(featureLabel, '鸿蒙版尚未接入对应的原生平台后端（Windows 端由 Media Foundation / 驱动服务提供）');
+  }
+
+  private toggle_source_field(index: number): void {
+    if (index < 0 || index >= this.sourceCardFieldVis.length) return;
+    const next: boolean[] = this.sourceCardFieldVis.slice();
+    next[index] = !next[index];
+    this.sourceCardFieldVis = next;
+  }
+
+  private get_main_window(): Promise<window.Window> {
+    const cached: window.Window | undefined = AppStorage.get('im.mainWindowObject') as window.Window | undefined;
+    if (cached !== undefined && cached !== null) {
+      return Promise.resolve(cached);
+    }
+    const ctx: common.Context = this.getUIContext().getHostContext() as common.Context;
+    return window.getLastWindow(ctx);
+  }
+
+  private is_max_status(status: window.WindowStatusType): boolean {
+    return status === window.WindowStatusType.MAXIMIZE || status === window.WindowStatusType.FULL_SCREEN;
+  }
+
+  private sync_maximize_state(win?: window.Window): void {
+    try {
+      const w: window.Window | null = win ?? this.maximizeSyncWin;
+      if (w !== null) {
+        const st: window.WindowStatusType = w.getWindowStatus();
+        let next: boolean = this.is_max_status(st);
+        if (!next && this.isMaximized && st === window.WindowStatusType.FLOATING) {
+          // 工作区 resize 兜底放大态：窗口仍是铺满工作区的大尺寸，保持还原图标；
+          // 仅当用户手动拖小窗口（明显小于屏幕）时才恢复放大图标。
+          const r: window.Rect = w.getWindowProperties().windowRect;
+          const dsp: display.Display = display.getDefaultDisplaySync();
+          next = (r.width >= dsp.width * 0.85 && r.height >= dsp.height * 0.75);
+        }
+        if (this.isMaximized !== next) {
+          this.isMaximized = next;
+        }
+      }
+    } catch (e) {
+    }
+  }
+
+  private register_window_chrome_sync(): void {
+    this.get_main_window().then((win: window.Window): void => {
+      this.maximizeSyncWin = win;
+      this.sync_maximize_state(win);
+      try {
+        this.winStatusCb = (status: window.WindowStatusType): void => {
+          if (status === window.WindowStatusType.MINIMIZE) return;
+          this.sync_maximize_state(win);
+        };
+        win.on('windowStatusChange', this.winStatusCb);
+        try {
+          win.on('windowStatusDidChange', this.winStatusCb);
+        } catch (e) {
+        }
+      } catch (e) {
+        console.warn('iPhoneMirror windowStatusChange subscribe failed:', (e as BusinessError).message);
+      }
+      try {
+        this.winSizeCb = (size: window.Size): void => {
+          this.sync_maximize_state(win);
+        };
+        win.on('windowSizeChange', this.winSizeCb);
+      } catch (e) {
+      }
+    }).catch((): void => {});
+  }
+
+  private unregister_window_chrome_sync(): void {
+    const win: window.Window | null = this.maximizeSyncWin;
+    if (win === null) return;
+    try {
+      if (this.winStatusCb !== null) {
+        win.off('windowStatusChange', this.winStatusCb);
+        try {
+          win.off('windowStatusDidChange', this.winStatusCb);
+        } catch (e) {
+        }
+        this.winStatusCb = null;
+      }
+      if (this.winSizeCb !== null) {
+        win.off('windowSizeChange', this.winSizeCb);
+        this.winSizeCb = null;
+      }
+    } catch (e) {
+    }
+  }
+
+  /** 兜底：直接把窗口放大铺满工作区（上方让出状态栏，底部保留 Dock/任务栏），绝不进入全屏。 */
+  private async resize_to_work_area(win: window.Window): Promise<void> {
+    let left: number = 0;
+    let top: number = 0;
+    let w: number = 0;
+    let h: number = 0;
+    const dsp: display.Display = display.getDefaultDisplaySync();
+    try {
+      const area: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      top = Math.max(0, area.topRect.height);
+      left = Math.max(0, area.leftRect.width);
+      h = Math.max(1, dsp.height - top - Math.max(0, area.bottomRect.height));
+      w = Math.max(1, dsp.width - left - Math.max(0, area.rightRect.width));
+    } catch (e) {
+      w = dsp.width;
+      h = Math.round(dsp.height * 0.94);
+    }
+    await win.moveWindowTo(left, top).catch((): void => {});
+    await win.resize(w, h).catch((): void => {});
+    this.isMaximized = true;
+  }
+  /**
+   * 自绘标题栏「最大化 / 还原（缩小窗口）」：
+   * 与上游 MainWindow.OnMaximizeClick 一致 —— 放大占满工作区但保留任务栏/Dock（不是全屏），
+   * 放大后再次点击（或点缩小窗口图标）恢复放大前的浮动窗口尺寸与位置。
+   */
+  /** 读取 app.json5 的 versionName，与 Windows 原版版本号保持一致（和关于页同源）。 */
+  private load_app_version_label(): void {
+    bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION)
+      .then((info: bundleManager.BundleInfo): void => {
+        if (info.versionName.length > 0) {
+          this.appVersionLabel = 'v' + info.versionName;
+        }
+      })
+      .catch((): void => {});
+  }
+
+  /**
+   * 主窗口最小尺寸限制（对齐上游 MainWindow.xaml 的 MinWidth="480" MinHeight="700" DIP）。
+   * 上限夹取到当前工作区宽高的 85% 以内，避免小屏下限超出工作区卡死最大化。
+   * isForcible=true 允许应用下限低于系统默认最小窗口尺寸。
+   */
+  private apply_min_window_limits(win: window.Window): void {
+    try {
+      const dsp: display.Display = display.getDefaultDisplaySync();
+      const ratio: number = dsp.densityPixels || 1;
+      let capW: number = dsp.width;
+      let capH: number = dsp.height;
+      try {
+        const area: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+        capW = Math.max(1, dsp.width - Math.max(0, area.leftRect.width) - Math.max(0, area.rightRect.width));
+        capH = Math.max(1, dsp.height - Math.max(0, area.topRect.height) - Math.max(0, area.bottomRect.height));
+      } catch (avoidErr) {
+      }
+      const minW: number = capW > 0 ? Math.min(Math.round(480 * ratio), Math.round(capW * 0.85)) : Math.round(480 * ratio);
+      const minH: number = capH > 0 ? Math.min(Math.round(700 * ratio), Math.round(capH * 0.85)) : Math.round(700 * ratio);
+      win.setWindowLimits({ minWidth: minW, minHeight: minH }, true).catch((): void => {});
+    } catch (e) {
+    }
+  }
+
+  private toggle_maximize_window(): void {
+    this.get_main_window().then(async (win: window.Window): Promise<void> => {
+      let status: window.WindowStatusType = window.WindowStatusType.UNDEFINED;
+      try {
+        status = win.getWindowStatus();
+      } catch (e) {
+        status = this.isMaximized ? window.WindowStatusType.MAXIMIZE : window.WindowStatusType.FLOATING;
+      }
+      if (this.isMaximized || this.is_max_status(status)) {
+        try {
+          if (this.is_max_status(status)) {
+            await win.recover();
+          }
+        } catch (err) {
+          console.warn('iPhoneMirror recover failed:', (err as BusinessError).message);
+        }
+        // 对 resize 兜底放大或 recover 未还原尺寸的情况，按放大前记录的矩形精确恢复。
+        if (this.preMaximizeRect !== null) {
+          try {
+            const cur: window.Rect = win.getWindowProperties().windowRect;
+            const target: window.Rect = this.preMaximizeRect;
+            if (!this.is_max_status(status) || Math.abs(cur.width - target.width) > 20) {
+              await win.moveWindowTo(target.left, target.top).catch((): void => {});
+              await win.resize(target.width, target.height).catch((): void => {});
+            }
+          } catch (e) {
+          }
+        }
+        this.apply_min_window_limits(win);
+        this.isMaximized = false;
+        return;
+      }
+
+      try {
+        this.preMaximizeRect = win.getWindowProperties().windowRect;
+      } catch (e) {
+        this.preMaximizeRect = null;
+      }
+
+      // 保持原版最小尺寸下限（480×700vp），避免还原后最小高度残留为 360。
+      this.apply_min_window_limits(win);
+
+      // 保证最大化不进入沉浸全屏：退出沉浸，且 Dock 与状态栏保持可见/可悬停。
+      try {
+        await win.setTitleAndDockHoverShown(true, true);
+      } catch (e) {
+      }
+      try {
+        await win.maximize(window.MaximizePresentation.EXIT_IMMERSIVE);
+        await win.setTitleAndDockHoverShown(true, true).catch((): void => {});
+      } catch (err) {
+        console.warn('iPhoneMirror maximize(EXIT_IMMERSIVE) failed, fallback resize:', (err as BusinessError).message);
+        await this.resize_to_work_area(win);
+        return;
+      }
+
+      // 等窗口几何落定后按真实状态同步按钮（真最大化则 isMaximized=true；若系统异常未放大则兜底铺满工作区）。
+      setTimeout((): void => {
+        this.get_main_window().then((w: window.Window): void => {
+          try {
+            const st: window.WindowStatusType = w.getWindowStatus();
+            if (this.is_max_status(st)) {
+              this.isMaximized = true;
+            } else {
+              const r: window.Rect = w.getWindowProperties().windowRect;
+              const dsp: display.Display = display.getDefaultDisplaySync();
+              // 若系统 maximize 空跑且窗口确实还没放大到工作区量级，走工作区 resize 兜底；
+              // 若已是兜底放大后的大尺寸窗口，保持 isMaximized=true。
+              if (r.width < dsp.width * 0.88 || r.height < dsp.height * 0.75) {
+                this.resize_to_work_area(w).catch((): void => {});
+              } else {
+                this.isMaximized = true;
+              }
+            }
+          } catch (e) {
+          }
+        }).catch((): void => {});
+      }, 220);
+      this.isMaximized = true;
+    }).catch((err: BusinessError): void => {
+      console.warn('iPhoneMirror toggle_maximize_window failed:', err ? err.message : 'unknown');
+    });
+  }
+
+  private status_bar_order(): string[] {
+    const known: string[] = ['Resolution', 'FrameRate', 'PreviewRate', 'Latency', 'Audio', 'Battery', 'Temperature'];
+    const clean: string[] = this.statusBarItems.filter((x: string): boolean => known.indexOf(x) >= 0);
+    return clean.length > 0 ? clean : ['Resolution', 'FrameRate', 'PreviewRate', 'Latency', 'Audio'];
   }
 
   /**
@@ -3016,26 +3786,15 @@ struct Index {
    *                           —— 它会画出贯穿整条侧栏的方框，用户明确反感过）
    * 原版此处另有「激活时文字 SemiBold + AccentBrush 前景」，一并还原。
    */
-  @Builder
+@Builder
   nav_item(entry: NavEntry) {
     Stack({ alignContent: Alignment.Center }) {
-      // ① 背景层：原版 InteractionBackground，左右内缩 4。
-      //    圆角取 CONTROL 档 10（NAV_ITEM_BG_RADIUS）—— 圆角方块，非胶囊。
       Row()
         .width(this.navRailWidth - NAV_ITEM_BG_INSET * 2)
         .height('100%')
         .borderRadius(NAV_ITEM_BG_RADIUS)
         .backgroundColor(this.nav_item_background(entry.key))
 
-      // 选中态辉光层
-      if (this.is_nav_active(entry.key)) {
-        GlowLayer({
-          glowType: 'radial',
-          glowColor: this.themePalette().ACCENT + '20',
-        })
-      }
-
-      // ② 强调条：原版 ActiveIndicator（3×18 圆角 2、左 4、垂直居中）。
       Row()
         .width(NAV_ACTIVE_BAR_WIDTH)
         .height(NAV_ACTIVE_BAR_HEIGHT)
@@ -3044,12 +3803,11 @@ struct Index {
         .opacity(this.is_nav_active(entry.key) ? 1 : 0)
         .position({ x: NAV_ITEM_BG_INSET, y: (NAV_ITEM_HEIGHT - NAV_ACTIVE_BAR_HEIGHT) / 2 })
 
-      // ③ 内容层：图标列固定 48 且图标居中，文字 Margin "8,0,12,0"。
       Row() {
         Stack({ alignContent: Alignment.Center }) {
           FluentSymbol({
             iconName: entry.iconName,
-            iconSize: entry.iconSize,
+            iconSize: 20,
             iconColor: this.is_nav_active(entry.key)
               ? this.themePalette().ACCENT : this.themePalette().MUTED_TEXT,
           })
@@ -3060,9 +3818,9 @@ struct Index {
         if (this.navExpanded) {
           Text(entry.label)
             .fontSize(13)
-            .fontWeight(this.is_nav_active(entry.key) ? FontWeight.Medium : FontWeight.Normal)
+            .fontWeight(FontWeight.Normal)
             .fontColor(this.is_nav_active(entry.key)
-              ? this.themePalette().ACCENT : this.themePalette().MUTED_TEXT)
+              ? this.themePalette().TEXT : this.themePalette().MUTED_TEXT)
             .margin({ left: 8, right: 12 })
             .layoutWeight(1)
             .maxLines(1)
@@ -3074,12 +3832,9 @@ struct Index {
     }
     .width('100%')
     .height(NAV_ITEM_HEIGHT)
-    .margin({ top: 2, bottom: 2 })              // 原版 ShellNavigationItem Margin="0,2"
-    // 不用系统 hoverEffect（会画出方框），hover 背景由 InteractionBackground 自绘圆角。
+    .margin({ top: 2, bottom: 2 })
     .onHover((isHover: boolean): void => {
       this.hoverNavKey = isHover ? entry.key : '';
-      // 原版每个 ui:NavigationViewItem 都设了 ToolTip（NavXxxDescription），
-      // hover 由 WPF 内建弹出；这里按同样的时序驱动 nav_tooltip。
       if (isHover) {
         this.nav_tip_enter(entry.key);
       } else {
@@ -3095,12 +3850,11 @@ struct Index {
   /** 原版 InteractionBackground 的四种取值（见 nav_item 注释里的触发器表）。
    *  额外加入 hover：非激活项 hover 时用 CONTROL_HOVER，圆角背景替代系统方框高亮。
    */
-  private nav_item_background(key: string): ResourceColor {
-    const isHover: boolean = this.hoverNavKey === key;
-    if (!this.is_nav_active(key)) {
-      return isHover ? this.themePalette().CONTROL_HOVER : Color.Transparent;
+private nav_item_background(key: string): ResourceColor {
+    if (this.is_nav_active(key)) {
+      return this.themePalette().CONTROL_FILL;
     }
-    return this.navExpanded ? this.themePalette().CONTROL_FILL : Color.Transparent;
+    return this.hoverNavKey === key ? this.themePalette().CONTROL_HOVER : Color.Transparent;
   }
 
   // ───────────── 导航项名称气泡（原版 ToolTip；WPF 内建行为，非工程自写） ─────────────
@@ -3208,7 +3962,7 @@ struct Index {
    * 注意「投屏 / 投屏来源」是**再点一次收起**（None = 两个左侧面板都关），
    * 不是简单的互斥显示。
    */
-  on_nav(key: string): void {
+on_nav(key: string): void {
     if (key === 'mirroring') {
       const next: boolean = !this.showMirroringPanel;
       this.showMirroringPanel = next;
@@ -3218,71 +3972,51 @@ struct Index {
       this.showDevicePanel = next;
       this.showMirroringPanel = false;
     } else if (key === 'settings') {
-      this.showControlPanel = !this.showControlPanel;
+      const next: boolean = !this.showControlPanel;
+      this.showControlPanel = next;
+      if (next) {
+        this.showDeviceHubPanel = false;
+        this.refresh_segment_tab_options();
+      }
+    } else if (key === 'hub') {
+      const next: boolean = !this.showDeviceHubPanel;
+      this.showDeviceHubPanel = next;
+      if (next) {
+        this.showControlPanel = false;
+        this.refresh_segment_tab_options();
+      }
     } else if (key === 'binding') {
-      // 原版 OnNavigateReverseControlClick：已开则前置，否则 new DeviceBindingWindow。
-      // 子窗口的「已开则前置」由 SubWindowHost.open 的 window.findWindow 分支负责。
       this.launch_subwindow((ctx: common.Context): void => {
         open_device_binding(ctx, []);
       });
     } else if (key === 'output') {
-      // 原版 OnNavigateOutputClick → OnMediaOutputSettingsRequested()。
       this.launch_subwindow((ctx: common.Context): void => {
         open_media_output_settings(ctx, false);
       });
     } else if (key === 'about') {
-      // 原版 OnNavigateAboutClick → OnAboutClick → ShowAboutWindow（默认第 0 页）。
       this.launch_subwindow((ctx: common.Context): void => {
         open_about(ctx, 0);
       });
     } else if (key === 'files') {
-      // 应用内文件资源管理器（iOS AFC：lockdown StartService → AFC 隧道）。
       this.launch_subwindow((ctx: common.Context): void => {
         open_file_manager(ctx);
       });
     } else if (key === 'driver') {
-      // 原版 OpenDriverManagerCommand 启动**独立的驱动管理器进程**（DriverInstaller.exe，
-      // 自带 MainWindow + DeviceTrust/FailureHelp/Prompt/RequiredAction 四个窗口），
-      // 本仓库没有该工程。
-      //
-      // 这里曾经写着"鸿蒙系统无需外部采集驱动" —— 那句话是错的。鸿蒙上访问 USB 必须
-      // 声明**扩展外设驱动**（DriverExtensionAbility + VID 匹配），而官方对
-      // OH_Usb_GetDevices 的说明是"设备 ID 已通过驱动配置信息中的 vid 进行筛选过滤"。
-      // 缺了它，枚举恒为空列表，症状与"驱动没装"完全一样。所以这一项改成如实报告。
-      this.showControlPanel = true;
-      const environment: string = this.environmentDiagnostic.length > 0
-        ? this.environmentDiagnostic : '环境诊断尚未取到（核心可能未初始化）';
-      const driver: string = this.usbDriverNote.length > 0
-        ? this.usbDriverNote : '驱动扩展状态未取到';
-      const host: string = this.usbHostSummary.length > 0
-        ? this.usbHostSummary : '系统 USB 视图未取到';
-      this.settingsStatus = `鸿蒙侧的"驱动"指本应用向系统注册的扩展外设驱动` +
-        `（Apple VID 0x05AC），不是上游的 DriverInstaller.exe。\n` +
-        `系统侧：${host}\n驱动扩展：${driver}\nDDK：${environment}`;
+      this.show_coming_soon(t_key('DriverManagerButton'),
+        '鸿蒙版通过系统「扩展外设驱动」访问 Apple USB 设备（无 DriverInstaller.exe 独立进程）；USB/驱动环境状态可在关于页「诊断」中查看');
     }
   }
 
-  @Builder
+@Builder
   nav_rail() {
     Column() {
-      // 原版 PaneToggleButton（IsPaneToggleVisible="True"）。WPF-UI 4.3.0 的模板里
-      // 图标恒为 LineHorizontal320 汉堡（不随展开切换成箭头），但 BasePaneButtonStyle
-      // 给图标挂了 ScaleTransform：**按下时横向压到 0.66、松开弹回**（各 80ms），
-      // 这就是"点三横线时图标会变化"的出处（NavigationViewBasePaneButtonStyle.xaml）。
       Row() {
-        // hover 背景层：与 nav_item 的 InteractionBackground **同几何**
-        // （左右内缩 NAV_ITEM_BG_INSET=4、圆角 NAV_ITEM_BG_RADIUS=10）。不用系统
-        // hoverEffect（会画出贯穿整条侧栏的方框），左上角按钮与导航项观感统一。
         Row() {
-          FluentSymbol({ iconName: 'Navigation20', iconSize: 28, iconColor: this.themePalette().TEXT })
+          FluentSymbol({ iconName: 'Navigation20', iconSize: 20, iconColor: this.themePalette().TEXT })
             .scale({ x: this.navTogglePressed ? NAV_TOGGLE_PRESSED_SCALE : 1 })
         }
         .width('100%')
         .height('100%')
-        // ★ 对齐 math（2026-10-18 修）：外层 Row 宽 48、padding 左右 4 ⇒ 本层占 4..44；
-        //   导航项图标是 20px 图标居中在 48 宽的图标列里 ⇒ 中心在 x=24。
-        //   本层 28px 图标要落在同一中心 24 ⇒ 图标须占 10..38 ⇒ 左内缩 10-4=6。
-        //   （此前写 10，图标中心落在 28，比导航项整体右偏 4px —— 用户反馈"没对齐"）
         .padding({ left: 6 })
         .borderRadius(NAV_ITEM_BG_RADIUS)
         .backgroundColor(this.navToggleHover
@@ -3295,7 +4029,6 @@ struct Index {
         this.navToggleHover = isHover;
       })
       .onTouch((event: TouchEvent): void => {
-        // 复刻 WPF EventTrigger：PreviewMouseLeftButtonDown/Up 驱动 IconScaleTransform。
         if (event.type === TouchType.Down) {
           this.getUIContext().animateTo({ duration: NAV_TOGGLE_PRESSED_MS, curve: Curve.EaseOut },
             (): void => { this.navTogglePressed = true; });
@@ -3305,9 +4038,6 @@ struct Index {
         }
       })
       .onClick((): void => {
-        // 原版点 PaneToggleButton 翻转 IsPaneOpen；WPF-UI 的 PaneStates Storyboard 是
-        // **160ms**（PaneGrid Width 48↔208，AccelerationRatio 0.4 = 先加速后匀速）。
-        // 这里用 animateTo 复刻：逻辑真值立刻翻转（文字/强调条随之切换），宽度做插值。
         const expand: boolean = !this.navExpanded;
         this.navExpanded = expand;
         this.getUIContext().animateTo({
@@ -3319,187 +4049,163 @@ struct Index {
       })
 
       ForEach(nav_main(), (entry: NavEntry, index: number): void => {
-        // 原版在「设备绑定器」与「输出」之间有 NavigationViewItemSeparator
         if (index === NAV_SEPARATOR_AT) {
-          Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ top: 6, bottom: 6 })
+          Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8, top: 6, bottom: 6 })
         }
         this.nav_item(entry)
       }, (entry: NavEntry): string => entry.key)
 
       Blank()
 
-      // FooterMenuItems
-      Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ bottom: 6 })
+      Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8, bottom: 6 })
       this.nav_item(nav_footer())
     }
     .width(this.navRailWidth)
     .height('100%')
-    // 水平方向不留内边距：原版条目宽度就等于 pane 宽度（CompactPaneLength/OpenPaneLength），
-    // 高亮背景的左右 4 内缩由 nav_item 自己的 InteractionBackground 层负责。
-    .padding({ left: 0, right: 0, top: 6, bottom: 10 })
-    // ★ macOS 26（Tahoe）式悬浮侧栏（2026-11-01，用户要求）：侧栏不再通高贴边，
-    //   而是一块四周留缝、大圆角、玻璃材质（毛玻璃 + 半透明染色）的悬浮面板。
-    //   · 四边间隙由**父级 Column 的 padding** 统一撑出（见 build()）—— 侧栏自身
-    //     height('100%') 指父级内容盒，不会像「100% + margin」那样把下边距挤出
-    //     视口导致四边间距不均（2026-11-01 用户截图反馈的根因）
-    //   · borderRadius 16 ≈ macOS 侧栏连续圆角观感（22 过圆，用户反馈不合适）
-    //   · backgroundBlurStyle COMPONENT_ULTRA_THIN：取侧栏身后内容的实时模糊，
-    //     再叠一层按明暗主题染色的半透明底色 —— 玻璃质感来源
-    //   · 0.5vp 高光描边 + 柔和投影：把面板从背景上「抬」起来
-    .borderRadius(16)
-    .backgroundColor(this.scheme === 'dark' ? '#B3181818' : '#B3F2F2F4')
-    .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THIN, {
-      colorMode: this.scheme === 'dark' ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-      adaptiveColor: AdaptiveColor.DEFAULT,
-    })
-    .border({ width: 0.5, color: this.scheme === 'dark' ? '#26FFFFFF' : '#33000000' })
-    .shadow({ radius: 18, color: '#2E000000', offsetY: 3 })
-    .clip(true)
+    .padding({ left: 0, right: 0, top: 6, bottom: 6 })
+    .backgroundColor(Color.Transparent)
   }
 
   // ═══════════════════════════ HeaderPanel ═══════════════════════════
 
-  @Builder
+@Builder
   header() {
-    Stack() {
-      Row() {
-        Column() {
-          Text('iPhoneMirror')
-            .fontSize(24)                                  // 原版 FontSize=24 SemiBold
-            .fontWeight(FontWeight.Medium)
+    Row() {
+      Column() {
+        Row() {
+          Text('HarmonyPC')
+            .fontSize(24)
+            .fontWeight(600)
             .fontColor(this.themePalette().TEXT)
-          // Strings: AppSubtitleConnectivity（Windows → HarmonyOS，见文件头替换清单）
-          Text('HarmonyOS USB 低延迟与 AirPlay 无线投屏')
-            .fontSize(12)                                  // 原版 FontSize=12
+
+          Text(this.appVersionLabel)
+            .fontSize(12)
+            .fontColor(this.themePalette().MUTED_TEXT)
+            .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+            .margin({ left: 10, top: 1 })
+            .backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+            .borderRadius(12)
+        }
+        .alignItems(VerticalAlign.Center)
+
+        if (!this.hideInterfaceDescriptions) {
+          Text(t_key('AppSubtitleConnectivity'))
+            .fontSize(12)
             .fontColor(this.themePalette().MUTED_TEXT)
             .margin({ top: 4 })
-        }
-        .alignItems(HorizontalAlign.Start)
-        // 标题列占满剩余宽度，把状态行 / 开始投屏按钮挤到右侧（对齐 WPF Grid * | Auto | 18 | Auto）。
-        .layoutWeight(1)
-        // 原版可拖动区域（WindowChrome）；鸿蒙用 window.startMoving()
-        .onMouse((event: MouseEvent): void => {
-          if (event.action === MouseAction.Press) {
-            this.start_window_drag();
-          }
-        })
-
-        // 原版：Ellipse 6×6 Fill=WarningBrush + 8px 间距 + DriverState（MaxWidth 360）
-        Row() {
-          Stack() {
-            GlowLayer({
-              glowType: 'radial',
-              glowColor: status_glow_color(this.capture?.state ?? 0, this.scheme),
-              glowAnimation: status_glow_animation(this.capture?.state ?? 0),
-            })
-            Circle({ width: 6, height: 6 })
-              .fill(this.devices.length > 0 ? this.themePalette().SUCCESS : this.themePalette().WARNING)
-          }
-          .width(24)
-          .height(24)
-
-          Text(this.driverState)
-            .fontSize(12)
-            .fontColor(this.themePalette().TEXT)
-            .margin({ left: 8 })
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        .constraintSize({ maxWidth: 360 })
-        .margin({ right: 14 })
-
-        // 原版 CaptureActionButton（MainWindow.xaml:698-760）：
-        //   Width 132 / Height 40 / MinHeight 40 / Padding 16,8 / CornerRadius 12 /
-        //   BorderThickness 1；文字不单独设 FontSize，继承基础 Button 样式的
-        //   FontSize=14 / SemiBold（App.xaml:44-45）。
-        //   无会话 → CaptureStartBrush「开始投屏」+ StartCommand；
-        //   有会话 → CaptureStopBrush「停止投屏」+ StopCommand（DataTrigger HasCaptureSession）。
-        //   模板触发器：hover 0.88 / pressed 0.72 / **IsEnabled=False → Opacity 0.34**。
-        //   WPF 里 Command 绑定会按 CanExecute 自动置 IsEnabled，所以「不可用」的外观
-        //   就是整块（底色+描边+文字）按 0.34 淡化 —— 这里照此实现，并且禁用时不响应点击。
-        if (this.has_capture_session()) {
-          Stack() {
-            GlowLayer({
-              glowType: 'radial',
-              glowColor: this.themePalette().CAPTURE_STOP + '40',
-              glowHoverTrigger: true,
-            })
-            Text(t('停止投屏'))                                 // Strings: StopMirroring
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.themePalette().CAPTURE_ACTION_TEXT)
-              .textAlign(TextAlign.Center)
-              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-              .width(CAPTURE_ACTION_WIDTH)
-              .height(CAPTURE_ACTION_HEIGHT)
-              .borderRadius(CAPTURE_ACTION_RADIUS)
-              .backgroundColor(this.themePalette().CAPTURE_STOP)
-              .border({ width: 1, color: this.themePalette().CAPTURE_STOP_BORDER })
-              .opacity(this.can_stop() ? 1.0 : 0.34)
-              .onClick((): void => {
-                if (this.can_stop()) {
-                  this.stop();
-                }
-              })
-          }
-          .width(CAPTURE_ACTION_WIDTH)
-          .height(CAPTURE_ACTION_HEIGHT)
-        } else {
-          Stack() {
-            GlowLayer({
-              glowType: 'radial',
-              glowColor: this.themePalette().CAPTURE_START + '40',
-              glowHoverTrigger: true,
-            })
-            Text(t('开始投屏'))                                 // Strings: StartMirroring
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.themePalette().CAPTURE_ACTION_TEXT)
-              .textAlign(TextAlign.Center)
-              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-              .width(CAPTURE_ACTION_WIDTH)
-              .height(CAPTURE_ACTION_HEIGHT)
-              .borderRadius(CAPTURE_ACTION_RADIUS)
-              .backgroundColor(this.themePalette().CAPTURE_START)
-              .border({ width: 1, color: this.themePalette().CAPTURE_START_BORDER })
-              .opacity(this.can_start() ? 1.0 : 0.34)
-              .onClick((): void => {
-                // 原版 Command 在 CanExecute=false 时根本不触发；这里显式挡一次，
-                // 不再往 hint 里写"请先选择设备"——按钮已经是灰的，原因由状态行说明。
-                if (this.can_start()) {
-                  this.start();
-                }
-              })
-          }
-          .width(CAPTURE_ACTION_WIDTH)
-          .height(CAPTURE_ACTION_HEIGHT)
-        }
-
-        // 给系统窗口三键让位。三键由系统画在窗口右上角并浮在内容之上，
-        // 这里在 header 右侧留出同宽空白，避免状态点 / 投屏按钮被压住。
-        Column().width(TITLE_BUTTON_RESERVED_WIDTH)
       }
-      .width('100%')
-      // ★ 占满 header 高度并自身垂直居中：标题块 / 状态行 / 投屏按钮的中心都落在
-      //   HEADER_HEIGHT/2 = 28，与系统三键在装饰带（56）内的中心 28 严格持平。
-      //   （此前行高是内容自适应且被 Stack 的 TopStart 顶在顶部，中心 ~22，偏高。）
-      .height(HEADER_HEIGHT)
-      .alignItems(VerticalAlign.Center)
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      .margin({ right: 16 })
+      .gesture(
+        TapGesture({ count: 2 }).onAction((): void => { this.toggle_maximize_window(); })
+      )
 
-      // ★ 2026-10-18 删除「标题栏底部边缘辉光」（用户反馈"顶栏多了一层蓝色"）：
-      //   它本来是一层 linear GlowLayer（ACCENT + '20'）。GlowLayer 的 applyAlpha
-      //   修好之前它**根本画不出来**（11 位色串喂给 Canvas 解析失败），所以一直没人
-      //   见过它长什么样；修好之后它整条渲染出来，就是标题栏上那条多余的蓝色带。
-      //   原版 WPF FluentWindow 的标题栏没有这一层，属自行加的装饰 ⇒ 直接删掉，
-      //   不调色也不调方向（用户要的是"没有这一层"）。
+      Row() {
+        Ellipse()
+          .width(6)
+          .height(6)
+          .fill(this.usbDriverReady ? this.themePalette().SUCCESS : this.themePalette().MUTED_TEXT)
+        Text(this.driverState)
+          .fontSize(12)
+          .fontColor(this.themePalette().TEXT)
+          .margin({ left: 8 })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .constraintSize({ maxWidth: 280 })
+      .margin({ right: 18 })
+
+      Stack() {
+        Text(this.has_capture_session() ? t('停止投屏') : t('开始投屏'))
+          .fontSize(14)
+          .fontWeight(600)
+          .fontColor(this.themePalette().CAPTURE_ACTION_TEXT)
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .height('100%')
+      }
+      .width(CAPTURE_ACTION_WIDTH)
+      .height(CAPTURE_ACTION_HEIGHT)
+      .borderRadius(12)
+      .backgroundColor(this.has_capture_session() ? this.themePalette().CAPTURE_STOP : this.themePalette().CAPTURE_START)
+      .border({
+        width: 1,
+        color: this.has_capture_session() ? this.themePalette().CAPTURE_STOP_BORDER : this.themePalette().CAPTURE_START_BORDER
+      })
+      .opacity(this.has_capture_session() ? (this.can_stop() ? 1.0 : 0.4) : (this.can_start() ? 1.0 : 0.4))
+      .margin({ right: 12 })
+      .hoverEffect(HoverEffect.Highlight)
+      .onClick((): void => {
+        if (this.has_capture_session()) {
+          if (this.can_stop()) this.stop();
+        } else {
+          if (this.can_start()) this.start();
+        }
+      })
+
+      Row() {
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Subtract20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        }
+        .width(44)
+        .height(38)
+        .borderRadius(8)
+        .margin({ left: 1, right: 1 })
+        .hoverEffect(HoverEffect.Highlight)
+        .onClick((): void => { this.minimize_window(); })
+
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.isMaximized) {
+            // 缩小窗口（还原）图标：左下前景方框带主题底色，盖住右上后景方框的重叠线
+            Stack({ alignContent: Alignment.TopStart }) {
+              Stack()
+                .width(11)
+                .height(11)
+                .border({ width: 1.3, color: this.themePalette().TEXT })
+                .borderRadius(1.5)
+                .position({ x: 5, y: 1 })
+              Stack()
+                .width(11)
+                .height(11)
+                .backgroundColor(this.themePalette().BACKGROUND)
+                .border({ width: 1.3, color: this.themePalette().TEXT })
+                .borderRadius(1.5)
+                .position({ x: 1, y: 5 })
+            }
+            .width(17)
+            .height(17)
+          } else {
+            FluentSymbol({ iconName: 'Maximize20', iconSize: 15, iconColor: this.themePalette().TEXT })
+          }
+        }
+        .width(44)
+        .height(38)
+        .borderRadius(8)
+        .margin({ left: 1, right: 1 })
+        .hoverEffect(HoverEffect.Highlight)
+        .onClick((): void => { this.toggle_maximize_window(); })
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        }
+        .width(44)
+        .height(38)
+        .borderRadius(8)
+        .margin({ left: 1, right: 1 })
+        .hoverEffect(HoverEffect.Highlight)
+        .onClick((): void => { this.on_custom_close(); })
+      }
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    // 显式高度 + 顶部对齐，见 HEADER_HEIGHT 注释：否则底部辉光层(height '100%')
-    // 会把 Stack 撑满整列。
-    .height(HEADER_HEIGHT)
-    .alignContent(Alignment.TopStart)
-    // header 与下方内容区的间距（原先挂在内容行上，行高改为占满 header 后移到这里）。
-    .margin({ bottom: 14 })
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 2, bottom: 0 })
+    .margin({ bottom: 18 })
   }
 
   // ═══════════════════════════ LeftPanelHost（DevicePanel） ═══════════════════════════
@@ -3508,127 +4214,190 @@ struct Index {
   // 传递、且传的不是对象字面量，行内的 this.selectedUdid 判断不会刷新 ——
   // 症状是点设备不会移动选中高亮。
 
-  @Builder
+@Builder
   device_panel() {
     Column() {
-      // 标题行：DevicesTitle + DeviceCount + 关闭（Dismiss20 / 16）
       Row() {
-        Text(t('投屏来源'))                                  // Strings: DevicesTitle
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
+        Text(t_key('DevicesTitle'))
+          .fontSize(14)
+          .fontWeight(600)
           .fontColor(this.themePalette().TEXT)
-        Blank()
-        Text(this.device_count_text())
-          .fontSize(11)
-          .fontColor(this.themePalette().MUTED_TEXT)
-          .margin({ right: 8 })
-        Row() {
-          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().MUTED_TEXT })
+          .layoutWeight(1)
+          .maxLines(1)
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'ArrowClockwise20', iconSize: 16, iconColor: this.themePalette().TEXT })
         }
         .width(32)
         .height(32)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(16)   // 32×32 正圆（半径 = 短边一半），不属于分级表，保留
+        .borderRadius(8)
+        .margin({ right: 4 })
         .hoverEffect(HoverEffect.Highlight)
-        .onClick((): void => {
-          this.showDevicePanel = false;
-        })
+        .onClick((): void => { this.refresh(); })
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Settings20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(8)
+        .margin({ right: 4 })
+        .hoverEffect(HoverEffect.Highlight)
+        .bindMenu([
+          { value: (this.sourceCardFieldVis[0] ? '✓ ' : '') + t_key('SourceCardOptionIcon'), action: (): void => { this.toggle_source_field(0); } },
+          { value: (this.sourceCardFieldVis[1] ? '✓ ' : '') + t_key('SourceCardOptionName'), action: (): void => { this.toggle_source_field(1); } },
+          { value: (this.sourceCardFieldVis[2] ? '✓ ' : '') + t_key('SourceCardOptionModel'), action: (): void => { this.toggle_source_field(2); } },
+          { value: (this.sourceCardFieldVis[3] ? '✓ ' : '') + t_key('SourceCardOptionSystemVersion'), action: (): void => { this.toggle_source_field(3); } },
+          { value: (this.sourceCardFieldVis[4] ? '✓ ' : '') + t_key('SourceCardOptionStatus'), action: (): void => { this.toggle_source_field(4); } },
+          { value: (this.sourceCardFieldVis[5] ? '✓ ' : '') + t_key('SourceCardOptionTransport'), action: (): void => { this.toggle_source_field(5); } },
+          { value: t_key('ToolbarReset'), action: (): void => { this.sourceCardFieldVis = [true, true, true, true, true, true]; } }
+        ])
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(8)
+        .hoverEffect(HoverEffect.Highlight)
+        .onClick((): void => { this.showDevicePanel = false; })
       }
       .width('100%')
-      .margin({ bottom: 12 })
 
-      // 当前设备卡片
-      Column() {
-        Row() {
-          Text('当前设备').fontSize(11).fontColor(this.themePalette().MUTED_TEXT)   // Strings: CurrentDevice
-          Blank()
-          Text(this.selectedConnection).fontSize(10).fontColor(this.themePalette().MUTED_TEXT)
+      if (this.devices.length > 0) {
+        Text(t_key('DeviceCountFormat').replace('{0}', String(this.devices.length)))
+          .fontSize(12)
+          .fontColor(this.themePalette().MUTED_TEXT)
+          .width('100%')
+          .margin({ top: 4 })
+      }
+
+      if (this.devices.length > 0) {
+        List() {
+          ForEach(this.devices, (device: DeviceInfo): void => {
+            ListItem() {
+              Column() {
+                Row() {
+                  if (this.sourceCardFieldVis[0]) {
+                    Row() {
+                      FluentSymbol({
+                        iconName: 'Phone20',
+                        iconSize: 19,
+                        iconColor: this.selectedUdid === device.udid ? this.themePalette().ACCENT : this.themePalette().MUTED_TEXT
+                      })
+                    }
+                    .width(36)
+                    .height(36)
+                    .borderRadius(9)
+                    .backgroundColor(this.themePalette().CONTROL_FILL)
+                    .justifyContent(FlexAlign.Center)
+                    .margin({ right: 10 })
+                  }
+                  Column() {
+                    if (this.sourceCardFieldVis[1]) {
+                      Row() {
+                        Text(device.name.length > 0 ? device.name : device.udid)
+                          .fontSize(13)
+                          .fontWeight(600)
+                          .fontColor(this.themePalette().TEXT)
+                          .layoutWeight(1)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        if (this.selectedUdid === device.udid) {
+                          FluentSymbol({ iconName: 'Checkmark20', iconSize: 16, iconColor: this.themePalette().ACCENT })
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+                    }
+                    if (this.sourceCardFieldVis[2]) {
+                      Text(device.productType)
+                        .fontSize(12)
+                        .fontColor(this.themePalette().MUTED_TEXT)
+                        .maxLines(1)
+                        .margin({ top: 2 })
+                    }
+                    if (this.sourceCardFieldVis[3]) {
+                      Text('iOS ' + device.osVersion)
+                        .fontSize(12)
+                        .fontColor(this.themePalette().MUTED_TEXT)
+                        .maxLines(1)
+                    }
+                    Row() {
+                      if (this.sourceCardFieldVis[4]) {
+                        Text(device.status)
+                          .fontSize(11)
+                          .fontColor(this.themePalette().MUTED_TEXT)
+                          .layoutWeight(1)
+                          .maxLines(1)
+                      }
+                      if (this.sourceCardFieldVis[5]) {
+                        Text('USB')
+                          .fontSize(11)
+                          .fontColor(this.themePalette().MUTED_TEXT)
+                          .constraintSize({ maxWidth: 108 })
+                          .maxLines(1)
+                      }
+                    }
+                    .width('100%')
+                    .margin({ top: 4 })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(10)
+              .margin({ bottom: 7 })
+              .borderRadius(10)
+              .backgroundColor(this.selectedUdid === device.udid ? this.themePalette().CONTROL_FILL : Color.Transparent)
+              .border({
+                width: 1,
+                color: this.selectedUdid === device.udid ? this.themePalette().ACCENT : this.themePalette().BORDER_SOFT
+              })
+              .onClick((): void => { this.select_device(device); })
+            }
+          }, (device: DeviceInfo): string =>
+            device.udid + '|' + device.status + '|' + (this.selectedUdid === device.udid ? 'S' : '-') + '|' + JSON.stringify(this.sourceCardFieldVis))
         }
         .width('100%')
-
-        Text(this.selectedName.length > 0 ? this.selectedName : '未选择设备') // Strings: NoDeviceSelected
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.themePalette().TEXT)
-          .margin({ top: 8 })
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-        Text(this.selectedModel.length > 0 ? this.selectedModel : '型号读取中') // Strings: ModelLoading
-          .fontSize(11)
-          .fontColor(this.themePalette().MUTED_TEXT)
-          .margin({ top: 4 })
-          .width('100%')
-        Text(this.selectedOs).fontSize(11).fontColor(this.themePalette().MUTED_TEXT).width('100%')
-        Text(this.selectedUdid)
-          .fontSize(10)
-          .fontColor(this.themePalette().MUTED_TEXT)
-          .margin({ top: 4 })
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
+        .layoutWeight(1)
+        .margin({ top: 12 })
+        .scrollBar(BarState.Auto)
+      } else {
+        Column() {
+          FluentSymbol({ iconName: 'Phone20', iconSize: 22, iconColor: this.themePalette().MUTED_TEXT })
+          Text(t_key('StatusWaitingDevice'))
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.themePalette().TEXT)
+            .margin({ top: 10 })
+          Text(t_key('TrayNoDevices'))
+            .fontSize(12)
+            .fontColor(this.themePalette().MUTED_TEXT)
+            .textAlign(TextAlign.Center)
+            .margin({ top: 6 })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .margin({ top: 12 })
       }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%')
-      .padding(12)
-      .backgroundColor(this.themePalette().PANEL_ALT)
-      .borderRadius(RADIUS_CARD)
-      .border({ width: 1, color: this.themePalette().BORDER_SOFT })
 
-      Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ top: 12, bottom: 12 })
-
-      // 设备列表（原版 ListBox ItemsSource=Devices）
-      List({ space: 4 }) {
-        ForEach(this.devices, (device: DeviceInfo): void => {
-          ListItem() {
-            DeviceRow({
-              devName: device.name.length > 0 ? device.name : device.udid,
-              devModel: device.productType,
-              devOs: `iOS ${device.osVersion}`,
-              devStatus: device.status,
-              selected: this.selectedUdid === device.udid,
-              on_pick: (): void => { this.select_device(device); },
-            })
-          }
-          // ★ key 里必须带上「是否选中」与「连接状态」：ArkUI 的 ForEach **只按 key
-          //   决定复用与否**，key 不变就直接复用旧节点、不重跑这一项的更新。设备列表
-          //   每轮轮询都会重新赋值 this.devices，但 udid 始终是同一个 —— 只靠 @Prop
-          //   下发选中态的话，点一下设备高亮不会动。这与按钮那两处不同根因、同一个表象。
-        }, (device: DeviceInfo): string =>
-          `${device.udid}|${device.status}|${this.selectedUdid === device.udid ? 'S' : '-'}`)
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .scrollBar(BarState.Auto)
-
-      // 原版 RefreshDevicesButton（Background=ControlFillBrush）+ KeepUnlocked
-      Column() {
-        Text('刷新设备')                                  // Strings: RefreshDevices
-          .fontSize(13)
-          .fontColor(this.themePalette().TEXT)
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .height(34)
-          .borderRadius(RADIUS_CONTROL)
-          .backgroundColor(this.themePalette().CONTROL_FILL)
-          .hoverEffect(HoverEffect.Highlight)
-          .onClick((): void => {
-            this.refresh();
-          })
-        Text('连接后请保持 Apple 设备解锁')               // Strings: KeepUnlocked
-          .fontSize(11)
-          .fontColor(this.themePalette().MUTED_TEXT)
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .margin({ top: 8 })
-      }
-      .width('100%')
-      .margin({ top: 12 })
+      Text(t_key('KeepUnlocked'))
+        .fontSize(12)
+        .fontColor(this.themePalette().MUTED_TEXT)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .margin({ top: 12 })
     }
     .width(DEVICE_PANEL_WIDTH)
     .height('100%')
     .padding(16)
-    .workspace_card(this.themePalette())
+    .backgroundColor(this.themePalette().CONTROL_FILL)
+    .borderRadius(16)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
   }
 
   // ═══════════════════════════ LeftPanelHost（MirroringPanel） ═══════════════════════════
@@ -3681,11 +4450,13 @@ struct Index {
    * 其余动作（image/refresh/bluetooth/window/screenshot/fullscreen）都已接真实实现，
    * 走各自的 run_tool_action / run_quick_action 分支，不会再落进这里。
    */
-  private show_not_implemented(action: string): void {
+  show_not_implemented(action: string): void {
     if (action === 'media') {
+      this.settingsStatus = t_key('MediaOutputButton') + '：' + '鸿蒙端尚未接入媒体推流后端（上游使用 Media Foundation / FFmpeg）';
       this.show_coming_soon(t('录制与推流'),
         '鸿蒙版尚未实现（上游 Windows 走 Media Foundation / FFmpeg 管线）。');
     } else {
+      this.settingsStatus = t('该功能') + '：' + '鸿蒙版尚未实现此平台后端。';
       this.show_coming_soon('该功能', '鸿蒙版尚未实现。');
     }
   }
@@ -3700,10 +4471,10 @@ struct Index {
    * ★ 为什么不用 photoAccessHelper 写系统相册：写相册需要
    *   ohos.permission.WRITE_IMAGEVIDEO，而它在 SDK 的 availableLevel 其实是
    *   **system_basic**（1.0.25 一度误标成 normal）。system_basic 权限必须进签名
-   *   profile 的 acls.allowed-acls 才能装包，本工程调试 profile 由 AGC 签发、本地
-   *   改不了 ⇒ 带上它安装直接报 9568289。故截图改存应用私有目录（无需任何权限即可写），
+   *   profile 的 acls.allowed-acls 才能装包，而当前 profile 只放行了
+   *   `ACCESS_DDK_USB`、未含本条 ⇒ 截图仍写应用私有目录（无需任何权限即可写），
    *   用户在文件管理 / 关于页「打开日志目录」同级的 Screenshots 文件夹里取走。
-   *   待拿到带该 ACL 的 profile 再改回写相册。
+   *   若以后要写系统相册，按 DevEco 自动签名同样流程申请本条 ACL 后再改回。
    *
    * ★ 为什么用 componentSnapshot 而不是直接拿解码帧：AirPlay 无线镜像不走 Core 的
    *   capture_session（im_copy_latest_video_frame 会回 CaptureBackendUnavailable），
@@ -3834,7 +4605,7 @@ struct Index {
       // 现在真调一次 ABI，并把它的真实结果（含"尚未挂载 surface"）如实显示。
       const result: number = forcePreviewRefresh();
       this.settingsStatus = result === 0
-        ? '预览渲染器已刷新'                              // Strings: PreviewRefreshed
+        ? t_key('PreviewRefreshed')                              // Strings: PreviewRefreshed
         : `刷新预览失败：${lastError()}`;
     } else if (action === 'window') {
       // 独立窗口（投屏面板里的那个 ToolButton）。
@@ -3862,89 +4633,119 @@ struct Index {
     }
   }
 
-  @Builder
+@Builder
   mirroring_panel() {
     Column() {
       Row() {
-        Text(t('投屏'))                                      // Strings: NavMirroring
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
+        Text(t_key('NavMirroring'))
+          .fontSize(14)
+          .fontWeight(600)
           .fontColor(this.themePalette().TEXT)
-        Blank()
-        Row() {
-          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().MUTED_TEXT })
+          .layoutWeight(1)
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().TEXT })
         }
         .width(32)
         .height(32)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(16)   // 32×32 正圆（半径 = 短边一半），不属于分级表，保留
+        .borderRadius(8)
         .hoverEffect(HoverEffect.Highlight)
-        .onClick((): void => {
-          this.showMirroringPanel = false;
-        })
+        .onClick((): void => { this.showMirroringPanel = false; })
       }
       .width('100%')
-      .margin({ bottom: 12 })
 
-      // Strings: ProjectionSettingsDescription
-      // 平台替换：原句是「…开始投屏后可使用画面、窗口和截图功能。」——本移植的「截图」
-      // 尚未实现（按钮恒灰 + 点击给「敬请期待」），不能再在说明里承诺它可用。
-      // 画面/窗口两项现在都是真功能，照留。
-      Text('按需展开常用投屏操作；开始投屏后可使用画面与窗口功能。')
-        .fontSize(11)
-        .fontColor(this.themePalette().MUTED_TEXT)
+      if (!this.hideInterfaceDescriptions) {
+        Text(t_key('ProjectionSettingsDescription'))
+          .fontSize(12)
+          .fontColor(this.themePalette().MUTED_TEXT)
+          .width('100%')
+          .margin({ top: 4, bottom: 14 })
+      }
+
+      Scroll() {
+        Column() {
+          ToolPanelButton({
+            btnLabel: t_key('WirelessControlLabel'), iconName: 'Wifi120', usable: true,
+            on_action: (): void => { this.toggle_mirror_control(); },
+            on_blocked: (): void => { this.block_action('wireless_control'); },
+          })
+          ToolPanelButton({
+            btnLabel: t_key('WiredControlLabel'), iconName: 'UsbPlug24', usable: true,
+            on_action: (): void => { this.toggle_mirror_control(); },
+            on_blocked: (): void => { this.block_action('usb_control'); },
+          })
+          ToolPanelButton({
+            btnLabel: t_key('BluetoothControlLabel'), iconName: 'Cursor20', usable: true,
+            on_action: (): void => { this.toggle_bluetooth_control(); },
+            on_blocked: (): void => { this.block_action('bluetooth'); },
+          })
+
+          Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 6, right: 6, top: 6, bottom: 10 })
+
+          ToolPanelButton({
+            btnLabel: t_key('MediaOutputButton'), iconName: 'VideoRecording20', usable: true,
+            on_action: (): void => { this.run_quick_action('media'); },
+            on_blocked: (): void => { this.block_action('media'); },
+          })
+          ToolPanelButton({
+            btnLabel: t_key('IndependentWindowImageSettings'), iconName: 'ImageEdit20', usable: true,
+            on_action: (): void => { this.run_tool_action('image'); },
+            on_blocked: (): void => { this.block_action('image'); },
+          })
+          ToolPanelButton({
+            btnLabel: this.standaloneOpen ? t_key('ReturnToMainPreview') : t_key('SeparateWindow'), iconName: 'WindowNew20',
+            usable: this.standaloneOpen || this.can_use_visual_tools(),
+            on_action: (): void => { this.run_tool_action('window'); },
+            on_blocked: (): void => { this.block_action('window'); },
+          })
+
+          Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 6, right: 6, top: 6, bottom: 10 })
+
+          ToolPanelButton({
+            btnLabel: t_key('Screenshot'), iconName: 'Screenshot20',
+            usable: this.can_use_visual_tools() && !this.standaloneOpen,
+            on_action: (): void => { this.run_tool_action('screenshot'); },
+            on_blocked: (): void => { this.block_action('screenshot'); },
+          })
+          ToolPanelButton({
+            btnLabel: t_key('CopyScreenText'), iconName: 'Copy20',
+            usable: this.can_use_visual_tools(),
+            on_action: (): void => { this.missing_backend(t_key('CopyScreenText')); },
+            on_blocked: (): void => { this.block_action('copy_text'); },
+          })
+          ToolPanelButton({
+            btnLabel: t_key('RefreshFrame'), iconName: 'ArrowClockwise20',
+            usable: this.can_use_visual_tools(),
+            on_action: (): void => { this.run_tool_action('refresh'); },
+            on_blocked: (): void => { this.block_action('refresh'); },
+          })
+          ToolPanelButton({
+            btnLabel: t_key('PreviewFilesSend'), iconName: 'FolderOpen20',
+            usable: this.can_use_visual_tools(),
+            on_action: (): void => { this.send_files_to_device_flow(); },
+            on_blocked: (): void => { this.block_action('send_files'); },
+          })
+          ToolPanelButton({
+            btnLabel: t_key('FullScreenPreview'), iconName: 'FullScreenMaximize20',
+            usable: this.can_use_visual_tools() && !this.standaloneOpen,
+            on_action: (): void => { this.run_tool_action('fullscreen'); },
+            on_blocked: (): void => { this.block_action('fullscreen'); },
+          })
+        }
         .width('100%')
-        .margin({ bottom: 14 })
-
-      // 原版 5 个 ToolButton，顺序与图标字号逐条对照。
-      // 已实现的：「调节画面」（可点即开窗口）、「独立窗口」（有画面时可开，画面会被
-      // 移到独立窗口）、「刷新画面」（按投屏状态可用）、「截图」（截预览帧存相册）、
-      // 「全屏预览」（主窗口沉浸全屏）。后两项的可用性由真实条件决定（需先有画面、
-      // 且画面在主窗口而非独立窗口），不再是"未实现"。
-      //
-      // ★ 状态驱动的三项（label / icon / usable）一律走 @Prop 下发，见 ToolPanelButton
-      //   的说明：写成 @Builder 参数的话这些值会冻在首帧，「独立窗口」「刷新画面」
-      //   投屏开始了也还是灰的。
-      ToolPanelButton({
-        btnLabel: t('调节画面'), iconName: 'ImageEdit20', iconSize: 16, usable: true,
-        on_action: (): void => { this.run_tool_action('image'); },
-        on_blocked: (): void => { this.block_action('image'); },
-      })
-      ToolPanelButton({
-        btnLabel: t('独立窗口'), iconName: 'WindowNew20', iconSize: 16,
-        usable: this.can_use_visual_tools(),
-        on_action: (): void => { this.run_tool_action('window'); },
-        on_blocked: (): void => { this.block_action('window'); },
-      })
-      ToolPanelButton({
-        btnLabel: t('窗口风格'), iconName: 'Settings24', iconSize: 16,
-        usable: this.standaloneOpen,
-        on_action: (): void => { this.run_tool_action('window_style'); },
-        on_blocked: (): void => { this.block_action('window_style'); },
-      })
-      ToolPanelButton({
-        btnLabel: '截图', iconName: 'Screenshot20', iconSize: 16,
-        usable: this.can_use_visual_tools() && !this.standaloneOpen,
-        on_action: (): void => { this.run_tool_action('screenshot'); },
-        on_blocked: (): void => { this.block_action('screenshot'); },
-      })
-      ToolPanelButton({
-        btnLabel: t('刷新画面'), iconName: 'ArrowClockwise20', iconSize: 16,
-        usable: this.can_use_visual_tools(),
-        on_action: (): void => { this.run_tool_action('refresh'); },
-        on_blocked: (): void => { this.block_action('refresh'); },
-      })
-      ToolPanelButton({
-        btnLabel: t('全屏预览'), iconName: 'FullScreenMaximize20', iconSize: 16,
-        usable: this.can_use_visual_tools() && !this.standaloneOpen,
-        on_action: (): void => { this.run_tool_action('fullscreen'); },
-        on_blocked: (): void => { this.block_action('fullscreen'); },
-      })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .margin({ top: 4 })
+      .scrollBar(BarState.Auto)
+      .align(Alignment.Top)
     }
     .width(DEVICE_PANEL_WIDTH)
     .height('100%')
     .padding(16)
-    .workspace_card(this.themePalette())
+    .backgroundColor(this.themePalette().CONTROL_FILL)
+    .borderRadius(16)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
   }
 
   @Builder
@@ -4892,268 +5693,242 @@ struct Index {
 
   /** 原版 EnvironmentPanel（Padding 10,9,10,9，Margin 0,0,0,14）+ PreviewQuickActions。 */
   @Builder
-  environment_panel() {
-    Row() {
-      Blank()
-      // 原版 PreviewQuickActions 的六项，顺序与图标字号逐条对照。
-      // 已实现：调节画面 / 蓝牙反控 / 独立窗口 / 截图 / 全屏预览。
-      // 「录制与推流」是剩下的唯一未实现项，恒灰 + 点击给「敬请期待」。
-      // 「调节画面」「蓝牙反控」恒可点；「独立窗口」「截图」「全屏预览」按真实条件
-      // （需先有画面、且画面在主窗口而非独立窗口）决定是否可点。
-      // 蓝牙反控恒可点 —— 它是一个开关，不依赖投屏状态（上游的蓝牙通道与投屏
-      // 链路完全独立，三种场景都能用）。
-      //
-      // ★ 同理：蓝牙那条的文案（bluetoothControlText）与「独立窗口」的可用性都是
-      //   状态驱动的，必须经 @Prop 下发 —— 否则蓝牙连上了这里还写着「未启用」。
+  toolbar_item_button(item: string) {
+    if (item === 'BluetoothControlButton') {
       QuickBarButton({
-        btnLabel: this.bluetoothControlText, iconName: 'Cursor20', iconSize: 16, usable: true,
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('BluetoothControlLabel'), iconName: 'Cursor20', iconSize: 15, usable: true,
         on_action: (): void => { this.run_quick_action('bluetooth'); },
         on_blocked: (): void => { this.block_action('bluetooth'); },
       })
+    } else if (item === 'UsbControlButton') {
       QuickBarButton({
-        btnLabel: t('录制与推流'), iconName: 'VideoRecording20', iconSize: 16, usable: false,
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('WiredControlLabel'), iconName: 'UsbPlug24', iconSize: 15, usable: true,
+        on_action: (): void => { this.toggle_mirror_control(); },
+        on_blocked: (): void => { this.block_action('usb_control'); },
+      })
+    } else if (item === 'WirelessControlButton') {
+      QuickBarButton({
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('WirelessControlLabel'), iconName: 'Wifi120', iconSize: 15, usable: true,
+        on_action: (): void => { this.toggle_mirror_control(); },
+        on_blocked: (): void => { this.block_action('wireless_control'); },
+      })
+    } else if (item === 'QuickMediaOutputButton') {
+      QuickBarButton({
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('MediaOutputButton'), iconName: 'VideoRecording20', iconSize: 16, usable: true,
         on_action: (): void => { this.run_quick_action('media'); },
         on_blocked: (): void => { this.block_action('media'); },
       })
+    } else if (item === 'QuickImageSettingsButton') {
       QuickBarButton({
-        btnLabel: t('调节画面'), iconName: 'ImageEdit20', iconSize: 16, usable: true,
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('IndependentWindowImageSettings'), iconName: 'ImageEdit20', iconSize: 16, usable: true,
         on_action: (): void => { this.run_quick_action('image'); },
         on_blocked: (): void => { this.block_action('image'); },
       })
+    } else if (item === 'QuickPreviewWindowButton') {
       QuickBarButton({
-        btnLabel: t('独立窗口'), iconName: 'WindowNew20', iconSize: 14,
-        usable: this.can_use_visual_tools(),
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('SeparateWindow'), iconName: 'WindowNew20', iconSize: 14,
+        usable: this.standaloneOpen || this.can_use_visual_tools(),
         on_action: (): void => { this.run_quick_action('window'); },
         on_blocked: (): void => { this.block_action('window'); },
       })
+    } else if (item === 'QuickScreenshotButton') {
       QuickBarButton({
-        btnLabel: '', iconName: 'Screenshot20', iconSize: 16,
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('Screenshot'), iconName: 'Screenshot20', iconSize: 15,
         usable: this.can_use_visual_tools() && !this.standaloneOpen,
         on_action: (): void => { this.run_quick_action('screenshot'); },
         on_blocked: (): void => { this.block_action('screenshot'); },
       })
+    } else if (item === 'QuickCopyScreenTextButton') {
       QuickBarButton({
-        btnLabel: '', iconName: 'FullScreenMaximize20', iconSize: 16,
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('CopyScreenText'), iconName: 'Copy20', iconSize: 15, usable: true,
+        on_action: (): void => { this.missing_backend(t_key('CopyScreenText')); },
+        on_blocked: (): void => { this.block_action('copy_text'); },
+      })
+    } else if (item === 'QuickSendPreviewFilesButton') {
+      QuickBarButton({
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('PreviewFilesSend'), iconName: 'FolderOpen20', iconSize: 15,
+        usable: this.can_use_visual_tools(),
+        on_action: (): void => { this.send_files_to_device_flow(); },
+        on_blocked: (): void => { this.block_action('send_files'); },
+      })
+    } else if (item === 'QuickFullScreenButton') {
+      QuickBarButton({
+        btnLabel: this.toolbarIconsOnly ? '' : t_key('FullScreenPreview'), iconName: 'FullScreenMaximize20', iconSize: 15,
         usable: this.can_use_visual_tools() && !this.standaloneOpen,
         on_action: (): void => { this.run_quick_action('fullscreen'); },
         on_blocked: (): void => { this.block_action('fullscreen'); },
       })
     }
-    .width('100%')
-    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
-    .backgroundColor(this.themePalette().CARD)
-    .borderRadius(RADIUS_CARD)
-    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
-    .margin({ bottom: 14 })
   }
 
-  /**
-   * 原版 WaitingForDeviceState（MainWindow.xaml:1294–1322）：
-   *   Border Width=92 Height=92 CornerRadius=46
-   *   Path   Width=38 Height=48 StrokeThickness=2 StrokeLineCap=Round Stretch=Uniform
-   *   TextBlock FontSize=21 SemiBold  Margin="0,20,0,0"
-   *   TextBlock FontSize=12           Margin="0,8,0,0"
-   *
-   * 这里原先是 132 / 56×71 / 26 / 24 / 13 —— 整组比原版大一圈（圆的直径多 43%）。
-   * 现已按上面声明值逐条归位。
-   */
-  @Builder
-  preview_waiting_device() {
-    Column() {
-      // 圆形容器用 Stack + alignContent(Center)。此前用 Column 包裹时，
-      // FluentSymbol（内部是 Shape 自绘组件）在 Column 里没有被水平/垂直居中，
-      // 图标会贴在圆的左上角 —— 这就是用户看到的「图标明显偏了」。
-      Stack({ alignContent: Alignment.Center }) {
-        FluentSymbol({
-          iconName: 'DeviceOutline',
-          // 原版这个轮廓不是 SymbolIcon 而是裸 Path，盒子就是 Width=38 Height=48；
-          // 而 DeviceOutline 字形的 viewBox 恰好也是 38×48（坐标与上游 Data 逐字相同）
-          // ⇒ 盒子取 38×48 即与原版一致。（一处 8% 的差异见文件末尾说明。）
-          iconSize: 38,
-          iconHeight: 48,
-          iconColor: this.themePalette().PREVIEW_MUTED_TEXT,
-          iconOutline: true,
-          iconOutlineWidth: 2,
-        })
-          // FluentSymbol 内部根节点是 Shape（自绘组件），父容器对它的测量值可能为 0，
-          // 导致居中失效、图标贴左上角。这里显式给组件在父布局里的尺寸，保证可测量。
-          .width(38)
-          .height(48)
-      }
-      .width(92)
-      .height(92)
-      .borderRadius(46)
-      .backgroundColor(this.themePalette().PREVIEW_PANEL_ALT)
-      .border({ width: 1, color: this.themePalette().PREVIEW_BORDER })
-
-      Text('等待设备连接')                                // Strings: StatusWaitingDevice
-        .fontSize(21)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.themePalette().PREVIEW_TEXT)
-        .margin({ top: 20 })
-      Text('连接后请保持 Apple 设备解锁')                 // Strings: KeepUnlocked
-        .fontSize(12)
-        .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
-        .textAlign(TextAlign.Center)
-        .margin({ top: 8 })
-      if (this.hint.length > 0) {
-        Text(this.hint)
-          .fontSize(11)
-          .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 440 })
-      }
-      // 配对提示：普通界面就显示（不进开发者模式）。
-      //
-      // 为什么它必须在这里而不是只在诊断区：「信任此电脑」的弹窗出现在**手机上**，
-      // 而用户此刻盯着的是**平板/电脑这一侧**。弹窗弹出来的那一刻，这一条是
-      // 唯一告诉他"该去手机上点哪个按钮"的提示；没有它，用户会一直等下去，
-      // 直到超时才知道刚才手机上有个框没点。
-      if (this.pairingHint.length > 0) {
-        Text(this.pairingHint)
-          .fontSize(12)
-          .fontColor(this.themePalette().PREVIEW_TEXT)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 10 })
-          .constraintSize({ maxWidth: 440 })
-      }
-      // 开发者模式（调试入口）：连点版本号 7 次开启后，下面这些有线链路诊断才会显示。
-      if (this.devMode) {
-      // 有线链路的原生诊断（认领接口 / 厂商 0x52 / 重枚举 / 端点）。
-      // 必须内联 Text：@Builder 的参数按值传递，走方法参数的话状态变化不会刷新。
-      if (this.usbDiagnostic.length > 0) {
-        // 900 字符：诊断已改为每条一行（换行分隔），超限时截**尾部** ——
-        // 记录按时间顺序追加，最新（失败现场）在最下。
-        Text(this.usbDiagnostic.length > 900
-          ? `原生：…\n${this.usbDiagnostic.substring(
-              this.usbDiagnostic.length - 900)}`
-          : `原生：${this.usbDiagnostic}`)
-          .fontSize(10)
-          .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
-      // 系统侧 USB 视图（不经 DDK）。放在最前面：它是"最外层"的证据 ——
-      // 系统自己都没看到 Apple 设备时，下面几条驱动/权限诊断都无从谈起。
-      if (this.usbHostSummary.length > 0) {
-        Text(this.usbHostSummary.length > 200
-          ? `系统 USB：${this.usbHostSummary.substring(0, 200)}…`
-          : `系统 USB：${this.usbHostSummary}`)
-          .fontSize(10)
-          .fontColor(this.usbHostOk && this.usbHostAppleCount > 0
-            ? this.themePalette().PREVIEW_MUTED_TEXT : this.themePalette().WARNING)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
-      // usbManager 备用通道（fd）的进展/失败原因。★ 必须渲染 ★：fd 配对发生在
-      // 没有采集会话的时候，poll_status 不跑，这条是唯一能看到"通道卡在哪一步"
-      // 的地方 —— 只赋值不渲染的话，插线没反应就永远是黑箱。
-      if (this.usbFdChannelNote.length > 0) {
-        Text(this.usbFdChannelNote.length > 200
-          ? `fd 通道：${this.usbFdChannelNote.substring(0, 200)}…`
-          : `fd 通道：${this.usbFdChannelNote}`)
-          .fontSize(10)
-          .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
-      // USB 权限授予状态。紧挨着环境诊断放：环境诊断那条会报出 OH_Usb_Init 的
-      // **具体返回码**（201 / 27400002），这一条正好把"201 那一半"钉死 ——
-      // 两行合起来读，"权限根本没给"与"DDK 用错了地方"就分得开，不必再猜。
-      if (this.usbPermissionNote.length > 0) {
-        Text(`USB 权限：${this.usbPermissionNote}`)
-          .fontSize(10)
-          // 查询本身失败（ok=false）属于"不知道"，用中性色；查到了且已授予算正常；
-          // 只有"明确未授予"才是真问题 —— 把不知道标成警告会让警告失去意义。
-          .fontColor(!this.usbPermissionOk
-            ? this.themePalette().PREVIEW_MUTED_TEXT
-            : (this.usbPermissionGranted
-              ? this.themePalette().PREVIEW_MUTED_TEXT : this.themePalette().WARNING))
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
-      // 环境诊断：Core 的 ohos_probe::probe() 原话。它把"看不到设备"分成互斥的
-      // 几种结论（DDK 权限没放行 / 驱动配置里没有 Apple VID / DDK 正常但确实没有
-      // 设备）。放在这里是因为"等待设备连接"正是用户遇到识别不到时盯着的那一屏，
-      // 而在此之前这条结论只存在于进程内，界面上根本看不到。
-      // 同样必须内联 Text：@Builder 的参数按值传递，状态变化不会刷新。
-      if (this.environmentDiagnostic.length > 0) {
-        Text(this.environmentDiagnostic.length > 260
-          ? `环境诊断：${this.environmentDiagnostic.substring(0, 260)}…`
-          : `环境诊断：${this.environmentDiagnostic}`)
-          .fontSize(10)
-          .fontColor(this.environmentStatus === 0
-            ? this.themePalette().PREVIEW_MUTED_TEXT : this.themePalette().WARNING)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
-      // 外部设备驱动的绑定状态。放在驱动扩展状态之前：绑定是"扩展能不能起来"的
-      // 直接原因（懒加载驱动只有客户端 bind 才会启动），而下面那条只说明
-      // "有没有收到扩展的上报"。
-      if (this.usbDriverBindNote.length > 0) {
-        Text(`驱动绑定：${this.usbDriverBindNote}`)
-          .fontSize(10)
-          // 只有"系统看得到 Apple 设备、却绑不上驱动"才是真异常。
-          .fontColor(this.usbDriverBindOk || this.usbHostAppleCount === 0
-            ? this.themePalette().PREVIEW_MUTED_TEXT : this.themePalette().WARNING)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
-      // 驱动扩展状态。它是鸿蒙这条链路上最不直观的一环：枚举结果被驱动配置里的
-      // vid 过滤，而那份配置要等扩展被 bind 之后才生效 —— 系统到底有没有按
-      // VID 0x05AC 把我们拉起来，只有这里能看出来。
-      if (this.usbDriverNote.length > 0) {
-        Text(this.usbDriverNote.length > 220
-          ? `USB 驱动：${this.usbDriverNote.substring(0, 220)}…`
-          : `USB 驱动：${this.usbDriverNote}`)
-          .fontSize(10)
-          // 只有「系统明明看得到 Apple 设备、驱动扩展却没被拉起」才是真异常。
-          // 一根线都没插的时候扩展本来就不该在，标成警告只会让警告失去意义。
-          .fontColor(this.usbDriverReady || this.usbHostAppleCount === 0
-            ? this.themePalette().PREVIEW_MUTED_TEXT : this.themePalette().WARNING)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
-      // 子窗口（关于 / 高级设置 / 输出…）打开失败的原因。
-      // 与上一行同理：子窗口失败只留 hilog，读不到，必须回传到主界面。
-      if (this.windowError.length > 0) {
-        Text(this.windowError.length > 200
-          ? `窗口：${this.windowError.substring(0, 200)}…`
-          : `窗口：${this.windowError}`)
-          .fontSize(10)
-          .fontColor(this.themePalette().WARNING)
-          .textAlign(TextAlign.Center)
-          .margin({ top: 8 })
-          .constraintSize({ maxWidth: 460 })
-      }
+@Builder
+  environment_panel() {
+    Scroll() {
+      Row() {
+        ForEach(this.toolbar_order(), (item: string): void => {
+          this.toolbar_item_button(item)
+        }, (item: string): string => item)
       }
     }
-    .constraintSize({ maxWidth: 440 })
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Auto)
     .width('100%')
-    .height('100%')
+    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+    .borderRadius(16)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+    .margin({ bottom: 14 })
+    .bindContextMenu(this.toolbar_context_menu(), ResponseType.RightClick)
+  }
+
+  @Builder
+  toolbar_context_menu() {
+    Menu() {
+      MenuItem({ content: t_key('ToolbarCustomize') }).onClick((): void => {
+        this.open_toolbar_customize(false);
+      })
+    }
+  }
+
+@Builder
+  preview_waiting_device() {
+    Column() {
+      Row() {
+        FluentSymbol({
+          iconName: 'DeviceOutline', iconSize: 26, iconHeight: 34,
+          iconColor: this.themePalette().PREVIEW_MUTED_TEXT, iconOutline: true, iconOutlineWidth: 2,
+        })
+      }
+      .width(64)
+      .height(64)
+      .borderRadius(32)
+      .backgroundColor(this.themePalette().PREVIEW_PANEL_ALT)
+      .border({ width: 1, color: this.themePalette().PREVIEW_BORDER })
+      .justifyContent(FlexAlign.Center)
+      .margin({ bottom: 14 })
+
+      Text(t_key('StatusWaitingDevice'))
+        .fontSize(21)
+        .fontWeight(600)
+        .fontColor(this.themePalette().PREVIEW_TEXT)
+        .textAlign(TextAlign.Center)
+        .maxLines(2)
+
+      Column() {
+        Column() {
+          Row() {
+            FluentSymbol({ iconName: 'UsbPlug24', iconSize: 19, iconColor: this.themePalette().ACCENT })
+            Text('USB')
+              .fontSize(14)
+              .fontWeight(600)
+              .fontColor(this.themePalette().PREVIEW_TEXT)
+              .margin({ left: 6 })
+          }
+          .justifyContent(FlexAlign.Center)
+          .width('100%')
+
+          Text(t_key('ConnectHomeUsb'))
+            .fontSize(12)
+            .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .margin({ top: 5 })
+          Text(t_key('ConnectHomeUsbTrust'))
+            .fontSize(12)
+            .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+
+          Button(t_key('DriverManagerButton'))
+            .fontSize(12)
+            .fontColor(this.themePalette().TEXT)
+            .backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER })
+            .borderRadius(12)
+            .margin({ top: 8 })
+            .onClick((): void => { this.on_nav('driver'); })
+        }
+        .width('100%')
+        .padding(10)
+        .backgroundColor(this.themePalette().PREVIEW_PANEL_ALT)
+        .border({ width: 1, color: this.themePalette().PREVIEW_BORDER })
+        .borderRadius(12)
+
+        Column() {
+          Row() {
+            FluentSymbol({ iconName: 'Wifi120', iconSize: 19, iconColor: this.themePalette().ACCENT })
+            Text('AirPlay')
+              .fontSize(14)
+              .fontWeight(600)
+              .fontColor(this.themePalette().PREVIEW_TEXT)
+              .margin({ left: 6 })
+          }
+          .justifyContent(FlexAlign.Center)
+          .width('100%')
+
+          Text(t_key('ConnectHomeAirPlayNetwork'))
+            .fontSize(12)
+            .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .margin({ top: 5 })
+
+          if (this.airplay_running()) {
+            Text(t_key('ConnectHomeAirPlayOpen'))
+              .fontSize(12)
+              .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
+              .textAlign(TextAlign.Center)
+              .width('100%')
+            Text(this.wirelessName)
+              .fontSize(12)
+              .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
+              .textAlign(TextAlign.Center)
+              .width('100%')
+          } else {
+            Text(this.wireless_applied_text())
+              .fontSize(12)
+              .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
+              .textAlign(TextAlign.Center)
+              .width('100%')
+          }
+
+          Button(t_key('ConnectHomeWirelessSettings'))
+            .fontSize(12)
+            .fontColor(this.themePalette().TEXT)
+            .backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER })
+            .borderRadius(12)
+            .margin({ top: 8 })
+            .onClick((): void => {
+              this.showControlPanel = true;
+              this.showDeviceHubPanel = false;
+              this.refresh_segment_tab_options();
+              this.set_settings_category('projection');
+            })
+        }
+        .width('100%')
+        .padding(10)
+        .margin({ top: 8 })
+        .backgroundColor(this.themePalette().PREVIEW_PANEL_ALT)
+        .border({ width: 1, color: this.themePalette().PREVIEW_BORDER })
+        .borderRadius(12)
+      }
+      .width('100%')
+      .margin({ top: 4 })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 512 })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
   }
 
   /** 原版 ReadyToMirrorState：84×126 手机外框（圆角 12、边框 2、顶部 30×4 横条）。 */
-  @Builder
+@Builder
   preview_ready_to_mirror() {
     Column() {
-      // 原版是 Grid + VerticalAlignment="Top" Margin="0,8,0,0" 的横条，
-      // 与 Grid 居中显示的 SelectedConnection。这里用 Stack 叠加：
-      // 横条放在铺满的 Column 里顶部居中，文字单独居中。
       Stack() {
-        Text(this.selectedConnection)                   // SelectedConnection
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
+        Text(this.selectedConnection)
+          .fontSize(13)
+          .fontWeight(600)
           .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
 
         Column() {
@@ -5170,22 +5945,21 @@ struct Index {
       }
       .width(84)
       .height(126)
-      .borderRadius(16)   // 84×126 设备剪影（拟物手机外框，短边 84）：与预览画布同级的窗口级大容器，保留 SURFACE 档
+      .borderRadius(12)
       .border({ width: 2, color: this.themePalette().PREVIEW_BORDER })
 
-      Text(this.selectedName)                           // SelectedName
-        .fontSize(21)
-        .fontWeight(FontWeight.Medium)
+      Text(this.selectedName)
+        .fontSize(20)
+        .fontWeight(600)
         .fontColor(this.themePalette().PREVIEW_TEXT)
         .textAlign(TextAlign.Center)
         .margin({ top: 20 })
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(this.capture_status_text())                  // CaptureStatus
+        .maxLines(2)
+      Text(this.capture_status_text())
         .fontSize(12)
         .fontColor(this.themePalette().PREVIEW_MUTED_TEXT)
         .textAlign(TextAlign.Center)
-        .margin({ top: 8 })
+        .margin({ top: 12 })
     }
     .constraintSize({ maxWidth: 440 })
     .width('100%')
@@ -5334,16 +6108,235 @@ struct Index {
     .backgroundColor(this.themePalette().PREVIEW_CHROME);
   }
 
+  /**
+   * 开发者详细信息文本。重点在「连接链路」：把配对、系统 USB、DDK 权限、
+   * 驱动扩展、环境探测、fd 备用通道、采集状态机逐项摊开 —— 用来回答
+   * 「已信任却连不上投屏」这类两条通道结果不一致的问题。
+   *
+   * 为什么不走 @Builder 参数：@Builder 的参数按值传递，状态变化时不刷新
+   * （见 preview_waiting_device 里同一条纪律）。这里全部内联取值、每次 build
+   * 重新求值；拆成普通 private 方法没有这个限制。
+   */
+  private developer_device_lines(): string[] {
+    const lines: string[] = [];
+    lines.push(`共 ${this.devices.length} 台；选中 UDID：${this.selectedUdid.length > 0 ? this.selectedUdid : '（无）'}`);
+    for (let i = 0; i < this.devices.length; ++i) {
+      const d: DeviceInfo = this.devices[i];
+      lines.push(`  #${i + 1} ${d.udid}`);
+      lines.push(`    名称=${d.name.length > 0 ? d.name : '—'} 型号=${d.productType.length > 0 ? d.productType : '—'} 系统=iOS ${d.osVersion}`);
+      lines.push(`    state=${d.state} 连接类型=${d.connectionType} usbConnected=${d.usbConnected}`);
+      lines.push(`    deviceId=${d.deviceId} muxPort=${d.muxPort}`);
+      lines.push(`    状态文案：${d.status.length > 0 ? d.status : '—'}`);
+    }
+    const dash: string = '—';
+    lines.push(`  ── 选中项 ──`);
+    lines.push(`  名称=${this.selectedName.length > 0 ? this.selectedName : dash} 型号=${this.selectedModel.length > 0 ? this.selectedModel : dash}`);
+    lines.push(`  系统=${this.selectedOs.length > 0 ? this.selectedOs : dash} 连接=${this.selectedConnection.length > 0 ? this.selectedConnection : dash}`);
+    lines.push(`  通道=${this.airplay_mirroring() ? 'AirPlay 无线' : 'USB 有线'} 投屏=${this.is_streaming() ? '进行中' : (this.airplay_mirroring() ? '无线镜像中' : '未投屏')}`);
+    lines.push(`  有线投屏模式(usbMode)=${this.usbMode}`);
+    return lines;
+  }
+
+  /** 连接链路六道闸门 + 采集状态机，按排查顺序编号。 */
+  private developer_connection_lines(): string[] {
+    const lines: string[] = [];
+    // native 把设备注册表摘要放在 usbDiagnostics() 首行，直接取出来放在最前面：
+    // UDID 来源、是否已信任、DDK 可见、deviceId、QuickTime 一眼可见。
+    const registry: string = this.usbDiagnostic.length > 0
+      ? (this.usbDiagnostic.split('\n')[0] ?? '') : '';
+    if (registry.length > 0) {
+      lines.push(`身份：${registry}`);
+    }
+    lines.push(`配对：${this.pairingHint.length > 0 ? this.pairingHint : '（无配对在进行）'}`);
+    lines.push(`① 系统 USB：查询${this.usbHostOk ? '成功' : '失败'}，Apple 设备 ${this.usbHostAppleCount} 台`);
+    lines.push(`   ${this.usbHostSummary.length > 0 ? this.usbHostSummary : '（无摘要）'}`);
+    lines.push(`② DDK 权限：查询${this.usbPermissionOk ? '成功' : '失败'}，已授予=${this.usbPermissionGranted ? '是' : '否'}`);
+    lines.push(`   ${this.usbPermissionNote.length > 0 ? this.usbPermissionNote : '（无说明）'}`);
+    lines.push(`③ 驱动扩展：已拉起=${this.usbDriverReady ? '是' : '否'}，已绑定=${this.usbDriverBindOk ? '是' : '否'}`);
+    if (this.usbDriverBindNote.length > 0) {
+      lines.push(`   ${this.usbDriverBindNote}`);
+    }
+    if (this.usbDriverNote.length > 0) {
+      lines.push(`   ${this.usbDriverNote}`);
+    }
+    const ddkAppleText: string = this.ddkAppleCount < 0 ? '未知' : `${this.ddkAppleCount} 台`;
+    lines.push(`④ 环境探测：status=${this.environmentStatus}，DDK 可见 Apple=${ddkAppleText}`);
+    if (this.environmentDiagnostic.length > 0) {
+      lines.push(`   ${this.environmentDiagnostic}`);
+    }
+    const cooldown: number = Math.max(0, Math.ceil((this.usbFdRetryAt - Date.now()) / 1000));
+    lines.push(`⑤ fd 备用通道：在飞=${this.usbFdAttemptBusy ? '是' : '否'}，剩余冷却=${cooldown}s`);
+    if (this.usbFdChannelNote.length > 0) {
+      lines.push(`   ${this.usbFdChannelNote}`);
+    }
+    const st: CaptureStatus | null = this.capture;
+    // 与 decode_status_text() 同口径：越界状态（真机见过 -1）按「等待设备」显示，
+    // 不在调试浮层里另造一个「异常」说法，免得和主界面读数对不上。
+    const stateName: string = st === null ? '无状态'
+      : (st.state >= 0 && st.state < STATE_NAMES.length
+        ? `${STATE_NAMES[st.state]}(${st.state})` : `${STATE_NAMES[0]}(${st.state})`);
+    lines.push(`⑥ 采集状态机：${stateName}，会话=${this.has_capture_session() ? '有' : '无'}`);
+    if (st !== null && st.message.length > 0) {
+      lines.push(`   状态消息：${st.message}`);
+    }
+    lines.push(`驱动状态：${this.driverState}`);
+    if (this.hint.length > 0) {
+      lines.push(`界面提示：${this.hint}`);
+    }
+    return lines;
+  }
+
+  /** 无线接收端与 mDNS 的连接侧读数。 */
+  private developer_airplay_lines(): string[] {
+    const a: AirPlayStatus | null = this.airplay;
+    if (a === null) {
+      return ['（未取得 AirPlay 状态）'];
+    }
+    return [
+      `接收端=${a.running === 1 ? '运行中' : '未运行'} RTSP=${a.raopPort} AirPlay=${a.airplayPort}`,
+      `mDNS 响应器=${a.mdnsActive === 1 ? '广播中' : '未运行'} 已注册=${a.mdnsRegistered} 待广播=${a.mdnsPending} 失败=${a.mdnsFailed}`,
+      `已应答查询=${a.mdnsAnswered} 最近来源=${a.mdnsLastFrom.length > 0 ? a.mdnsLastFrom : '—'}`,
+      `本机 IP=${a.mdnsLocalIp.length > 0 ? a.mdnsLocalIp : '—'}`,
+      `出向网卡=${a.mdnsOutIface.length > 0 ? a.mdnsOutIface : '—'}`,
+      `宣告 成功=${a.mdnsAnnounceSent} 失败=${a.mdnsAnnounceFailed}`,
+      `启动错误：${a.mdnsError.length > 0 ? a.mdnsError : '（无）'}`,
+    ];
+  }
+
+  private developer_casting_lines(): string[] {
+    const st: CaptureStatus | null = this.capture;
+    // state < 0 是 native 的无效/未开始状态（真机见过 -1），此时 status
+    // 对象字段尚未填充，直接取会显示 undefined×undefined。按「还没投屏就
+    // 没有读数」处理，统一显示 —。
+    // ArkTS 严格模式不做「boolean 变量蕴含非空」的推导：把 st === null 存进
+    // 一个 boolean 后，后面的 ${st.width} 仍会被判 'st' is possibly 'null'。
+    // 先把有效读数收敛成局部变量，再用 === null 判定让编译器窄化类型。
+    const reading: CaptureStatus | null = (st !== null && st.state >= 0) ? st : null;
+    const sizeText: string = reading === null ? '—' : `${reading.width}×${reading.height}`;
+    const fpsText: string = reading === null ? '—' : `${reading.fps}`;
+    const latencyText: string = reading === null ? '—' : `${reading.latencyMs}`;
+    const framesText: string = reading === null ? '—' : `${reading.videoFrames}`;
+    const packetsText: string = reading === null ? '—' : `${reading.audioPackets}`;
+    return [
+      this.decode_debug_detail_text(),
+      `分辨率：${this.resolution_value()}（目标 ${this.target_resolution_text()}）`,
+      `帧率：${this.fps_value()}（目标 ${this.target_fps_text()}）`,
+      `延迟：${this.latency_value()}`,
+      `音频：${this.audio_value()}`,
+      `实测 ${sizeText} @ ${fpsText}fps / ${latencyText}ms`,
+      `视频帧=${framesText} 音频包=${packetsText}`,
+      `核心 API：v${apiVersion()}`,
+    ];
+  }
+
+  private developer_diagnostic_lines(): string[] {
+    const diagnostics: string[] = [];
+    // 自动轮询走 refresh(false)，不会把 lastError 写进 hint；这里补上，
+    // 「0 个来源」时才看得到原生侧到底报了什么。
+    const nativeError: string = lastError();
+    if (nativeError.length > 0) {
+      diagnostics.push(`最近原生错误：${nativeError}`);
+    }
+    if (this.usbDiagnostic.length > 0) {
+      diagnostics.push(`原生：${this.usbDiagnostic}`);
+    }
+    if (this.usbHostSummary.length > 0) {
+      diagnostics.push(`系统 USB：${this.usbHostSummary}`);
+    }
+    if (this.usbFdChannelNote.length > 0) {
+      diagnostics.push(`fd 通道：${this.usbFdChannelNote}`);
+    }
+    if (this.usbPermissionNote.length > 0) {
+      diagnostics.push(`USB 权限：${this.usbPermissionNote}`);
+    }
+    if (this.environmentDiagnostic.length > 0) {
+      diagnostics.push(`环境诊断：${this.environmentDiagnostic}`);
+    }
+    if (this.usbDriverBindNote.length > 0) {
+      diagnostics.push(`驱动绑定：${this.usbDriverBindNote}`);
+    }
+    if (this.usbDriverNote.length > 0) {
+      diagnostics.push(`USB 驱动：${this.usbDriverNote}`);
+    }
+    if (this.windowError.length > 0) {
+      diagnostics.push(`窗口：${this.windowError}`);
+    }
+    return diagnostics;
+  }
+
+  private developer_details_text(): string {
+    const diagnostics: string[] = this.developer_diagnostic_lines();
+    return '【设备清单】\n' + this.developer_device_lines().join('\n')
+      + '\n\n【连接链路】\n' + this.developer_connection_lines().join('\n')
+      + '\n\n【无线 AirPlay】\n' + this.developer_airplay_lines().join('\n')
+      + '\n\n【投屏读数】\n' + this.developer_casting_lines().join('\n')
+      + '\n\n【链路诊断】\n'
+      + (diagnostics.length > 0 ? diagnostics.join('\n') : '（暂无诊断信息）');
+  }
+
+  /**
+   * 开发者详细信息浮层：仅 devMode 时渲染，挂在 preview_area() 的 Stack 最上层，
+   * 因此等待设备 / 已连接 / 投屏中三种状态都能看到（原先把诊断只挂在
+   * preview_waiting_device() 里，设备一连上就整段消失，恰恰漏掉了最需要看的时刻）。
+   * 右下角 + 可折叠 + 固定高度滚动，尽量少挡画面。
+   */
+  @Builder
+  developer_details_panel() {
+    Column() {
+      Row() {
+        Text('开发者详细信息')
+          .fontSize(11)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.themePalette().TEXT)
+          .layoutWeight(1)
+          .onClick((): void => { this.devDetailsExpanded = !this.devDetailsExpanded; })
+        Text('独立窗口')
+          .fontSize(10)
+          .fontColor(this.themePalette().ACCENT)
+          .margin({ right: 10 })
+          .onClick((): void => {
+            this.launch_subwindow((ctx: common.Context): void => { open_developer_details(ctx); });
+          })
+        Text('信任')
+          .fontSize(10)
+          .fontColor(this.themePalette().ACCENT)
+          .margin({ right: 10 })
+          .onClick((): void => {
+            this.launch_subwindow((ctx: common.Context): void => { open_device_trust(ctx); });
+          })
+        Text(this.devDetailsExpanded ? '收起' : '展开')
+          .fontSize(10)
+          .fontColor(this.themePalette().ACCENT)
+          .onClick((): void => { this.devDetailsExpanded = !this.devDetailsExpanded; })
+      }
+      .width('100%')
+
+      if (this.devDetailsExpanded) {
+        Scroll() {
+          Text(this.developer_details_text())
+            .fontSize(10)
+            .fontColor(this.themePalette().MUTED_TEXT)
+            .fontFamily('monospace')
+            .width('100%')
+        }
+        .width('100%')
+        .height(380)
+        .margin({ top: 8 })
+        .scrollBar(BarState.Auto)
+        .align(Alignment.Top)
+      }
+    }
+    .width(430)
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .borderRadius(RADIUS_CARD)
+    .backgroundColor(this.themePalette().CARD)
+    .border({ width: 1, color: this.themePalette().BORDER })
+  }
+
   /** 原版 PreviewPanel：圆角 16、边框 1、ClipToBounds，内含多层状态。 */
   @Builder
   preview_area() {
     Stack() {
-      // 预览区边框内发光
-      GlowLayer({
-        glowType: 'radial',
-        glowDirection: 'all',
-        glowColor: status_glow_color(this.capture?.state ?? 0, this.scheme),
-      })
 
       // 预览画布：Core 经 NAPI 拿到 surface 后用 EGL + GLES 渲染 NV12
       XComponent({
@@ -5443,6 +6436,7 @@ struct Index {
       if (this.standaloneOpen) {
         this.preview_in_standalone()
       }
+
     }
     .width('100%')
     .layoutWeight(1)
@@ -5472,61 +6466,50 @@ struct Index {
   // stat_cell 已改为模块级的 StatCell 组件（见文件开头），原因是 @Builder 的
   // 按值传参不会动态刷新 —— 四格统计会冻在首帧。
 
-  @Builder
+@Builder
   stats_panel() {
     Column() {
-      // 解码器实际状态行
       Row() {
-        Circle({ width: 6, height: 6 })
-          .fill(this.is_streaming() || this.airplay_mirroring()
-            ? this.themePalette().STATUS_APPLIED : this.themePalette().WARNING)
-        Text(this.decode_status_text())
-          .fontSize(11)
-          .fontColor(this.themePalette().MUTED_TEXT)
-          .margin({ left: 8 })
-          .layoutWeight(1)
-          // 4 行：黑屏排查时这一行要同时承载推帧、配置、SPS、渲染四段信息，
-          // 2 行会把最关键的渲染段截掉。
-          .maxLines(4)
-      }
-      .width('100%')
-      .padding({ left: 13, right: 13, top: 10, bottom: 10 })
-
-      Divider().color(this.themePalette().CONTROL_DIVIDER)
-
-      // 四格统计：分辨率 / 帧率 / 延迟 / 音频（原版顺序不可改）
-      // ★ 三个参数（label/value/detail）都是状态驱动的（值来自 this.capture /
-      //   AirPlay 状态），必须用 StatCell 组件经 @Prop 下发 —— 写成 @Builder 参数
-      //   的话这四格会永远停在首帧的「—」，看起来像"统计功能坏了"。
-      Row() {
-        StatCell({
-          cellLabel: t('分辨率'), cellValue: this.resolution_value(),
-          cellDetail: this.target_resolution_text(),
-        })
-        Divider().vertical(true).height(34).color(this.themePalette().CONTROL_DIVIDER)
-        StatCell({
-          cellLabel: t('帧率'), cellValue: this.fps_value(),
-          cellDetail: this.target_fps_text(),
-        })
-        Divider().vertical(true).height(34).color(this.themePalette().CONTROL_DIVIDER)
-        StatCell({ cellLabel: t('延迟'), cellValue: this.latency_value(), cellDetail: t('端到端') })
-        Divider().vertical(true).height(34).color(this.themePalette().CONTROL_DIVIDER)
-        StatCell({ cellLabel: t('音频'), cellValue: this.audio_value(), cellDetail: '48 kHz PCM' })
+        ForEach(this.status_bar_order(), (item: string): void => {
+          StatCell({
+            cellLabel: this.status_bar_label(item),
+            cellValue: this.status_bar_value(item),
+            cellDetail: this.status_bar_detail(item),
+            showDetail: !this.hideInterfaceDescriptions,
+          })
+            .layoutWeight(1)
+        }, (item: string): string => item)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+
+      if (!this.is_streaming() && !this.airplay_mirroring() && this.capture_status_text().length > 0) {
+        Text(this.capture_status_text())
+          .fontSize(12)
+          .fontColor(this.themePalette().MUTED_TEXT)
+          .width('100%')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 13, right: 13, bottom: 10 })
+      }
     }
     .width('100%')
-    .workspace_card(this.themePalette())
-    .margin({ top: 12 })
+    .borderRadius(16)
+    .backgroundColor(this.themePalette().CONTROL_FILL)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+    .margin({ top: 14 })
   }
 
   @Builder
   center_panel() {
     Column() {
-      this.environment_panel()
+      if (!this.hidePreviewToolbar) {
+        this.environment_panel()
+      }
       this.preview_area()
-      this.stats_panel()
+      if (!this.hidePreviewStatusBar) {
+        this.stats_panel()
+      }
     }
     .layoutWeight(1)
     .height('100%')
@@ -5566,720 +6549,1469 @@ struct Index {
       .width('100%')
   }
 
-  @Builder
+@Builder
   control_panel() {
     Column() {
       Row() {
-        Text('投屏设置')                                  // Strings: ControlTitle
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
+        Text(t_key('NavSettings'))
+          .fontSize(14)
+          .fontWeight(600)
           .fontColor(this.themePalette().TEXT)
-        Blank()
-        Row() {
-          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().MUTED_TEXT })
+          .layoutWeight(1)
+          .maxLines(1)
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().TEXT })
         }
         .width(32)
         .height(32)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(16)   // 32×32 正圆（半径 = 短边一半），不属于分级表，保留
+        .borderRadius(8)
         .hoverEffect(HoverEffect.Highlight)
-        .onClick((): void => {
-          this.showControlPanel = false;
+        .onClick((): void => { this.showControlPanel = false; })
+      }
+      .width('100%')
+      .padding({ bottom: 6 })
+
+      Column() {
+        SegmentButton({
+          options: this.settingsTabOptions,
+          selectedIndexes: this.settingsTabIndexes,
+          enableStateAnimation: true,
         })
       }
       .width('100%')
-      .margin({ bottom: 12 })
+      .margin({ top: 4, bottom: 12 })
 
-      Scroll() {
-        Column() {
-          // ── 卡片 1：无线接收（AirPlay 实收）──
-          // 2026-10-31 融合：原先只有 AirPlay 一个接收端，卡片名从
-          // 「无线 AirPlay」改叫「无线接收」，应用/停止开关就是唯一的总
-          // 开关；将来若增加了别的接收通道也共用它。
-          Column() {
-            this.section_title('无线接收', '常驻')    // Strings: WirelessReceiverTitle + WirelessServiceAlwaysOn
-            this.field_label('连接分辨率')                // Strings: WirelessResolutionLabel
-            MaterialSelect({
-              options: WIRELESS_PROFILE_OPTIONS,
-              selectedIndex: this.wirelessProfile,
-              onSelect: (index: number): void => {
-                this.wirelessProfile = index;
-              },
-            })
-            // Strings: WirelessResolutionHelp
-            this.hint_text('应用后将重新声明 AirPlay 接收能力；弱网请选择 720p 或 540p。')
-
-            Row() {
-              TextInput({ text: this.wirelessName, placeholder: '接收端名称' })
-                .fontSize(12)
-                .fontColor(this.themePalette().TEXT)
-                .placeholderColor(this.themePalette().MUTED_TEXT)
-                .height(34)
-                .layoutWeight(1)
-                .onChange((value: string): void => {
-                  this.wirelessName = value;
-                })
-              // 正在运行时按钮变成「停止」：接收端只有一个，改名字必须先停再起。
-              Text(this.airplay_running() ? '停止' : '应用')  // Strings: ApplyWirelessSettings / StopWirelessReceiver
-                .fontSize(12)
-                .fontColor(this.themePalette().TEXT)
-                .textAlign(TextAlign.Center)
-                .width(60)
-                .height(34)
-                .borderRadius(RADIUS_CONTROL)
-                .backgroundColor(this.themePalette().CONTROL_FILL)
-                .margin({ left: 8 })
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  this.apply_wireless();
-                })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            // ⚠️ 这里**必须内联 Text**，不能写成 this.hint_text(this.wireless_applied_text())：
-            // @Builder 的参数是「按值传递」，状态变量变化不会刷新 builder 内部的 Text
-            // （ArkUI 明确规定：按值传参时状态变量的改变不引起 @Builder 内的 UI 刷新）。
-            // 实测症状就是这个状态行永远停在首帧的「接收端状态：正在读取…」，
-            // 而同一张卡片里内联的「应用/停止」按钮却能正常跟着状态变——即此坑。
-            Text(this.wireless_applied_text())
-              .fontSize(10)
-              .fontColor(this.themePalette().MUTED_TEXT)
-              .margin({ top: 8 })
-              .width('100%')
-
-            // 原生层最后一条消息（协议库日志 / mDNS 失败原因）。接收端在跑、
-            // 但 iPhone 搜不到时，这行能直接区分"卡在广播"还是"卡在协议栈"。
-            if (this.airplay_verbose().length > 0) {
-              Text(this.airplay_verbose())
-                .fontSize(10)
-                .fontColor(this.themePalette().MUTED_TEXT)
-                .margin({ top: 4 })
-                .width('100%')
-            }
-
-            // 发现层诊断（宣告成败 / 出向组播网卡 / 是谁在问我们）。
-            // 必须内联 Text 而不是 @Builder：状态驱动的文本过 @Builder 参数不刷新。
-            if (this.airplay_diagnostics().length > 0) {
-              Text(this.airplay_diagnostics())
-                .fontSize(10)
-                .fontColor(this.themePalette().MUTED_TEXT)
-                .margin({ top: 4 })
-                .width('100%')
-            }
-          }
-          .control_card(this.themePalette())
-
-          // ── 卡片 2：有线投屏协议 ──
-          Column() {
-            this.section_title('有线投屏协议', '')        // Strings: UsbProjectionModeTitle
-            Row() {
-              // 原版 ListBox ItemsPanel=UniformGrid Rows=1 Columns=3，
-              // 因此三项等宽、不可伸缩；UsbModeTabItem 的 Margin=2 由每项自己带。
-              ForEach(USB_PROJECTION_MODES, (option: UsbProjectionModeOption, index: number): void => {
-                Stack({ alignContent: Alignment.Center }) {
-                  // 原版 TextBlock：FontSize 9 SemiBold 居中换行，Margin="0,0,20,0"
-                  Text(option.label)              // Label（UsbModeDemoLabel / AirPlay / Aisi）
-                    .fontSize(10)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.usbMode === index
-                      ? this.themePalette().ON_ACCENT : this.themePalette().MUTED_TEXT)
-                    .textAlign(TextAlign.Center)
-                    .width('100%')
-                    .padding({ left: 2, right: USB_MODE_LABEL_RIGHT_MARGIN })
-
-                  // 原版 OnUsbProjectionModeInfoClick：
-                  //   new UsbProjectionModeInfoWindow(option) { Owner = this }.ShowDialog();
-                  // 即把**该项**（含 Advantage/Disadvantage/Notice）交给信息窗口。
-                  Row() {
-                    Row() {
-                      Text('!')                   // 原版 UsbModeInfoButton 的 TextBlock
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(this.themePalette().MUTED_TEXT)
-                    }
-                    .width(USB_MODE_INFO_BUTTON_SIZE)
-                    .height(USB_MODE_INFO_BUTTON_SIZE)
-                    .borderRadius(USB_MODE_INFO_BUTTON_RADIUS)
-                    .backgroundColor(this.themePalette().CONTROL_FILL)
-                    .border({ width: 1, color: this.themePalette().MUTED_TEXT })
-                    .justifyContent(FlexAlign.Center)
-                    .alignItems(VerticalAlign.Center)
-                    .hoverEffect(HoverEffect.Highlight)
-                    .onClick((): void => {
-                      this.launch_subwindow((ctx: common.Context): void => {
-                        open_usb_projection_mode_info(ctx, option.mode);
-                      });
-                    })
-                  }
-                  .width('100%')
-                  .justifyContent(FlexAlign.End)
-                  .padding({ right: 3 })
-                }
-                .layoutWeight(1)
-                .padding({ left: 7, right: 7, top: 6, bottom: 6 })
-                .constraintSize({ minHeight: 38 })
-                .borderRadius(USB_MODE_ITEM_CORNER)
-                .border({
-                  width: 1,
-                  color: this.usbMode === index ? this.themePalette().ACCENT : Color.Transparent,
-                })
-                .backgroundColor(this.usbMode === index
-                  ? this.themePalette().ACCENT : Color.Transparent)
-                .margin(USB_MODE_ITEM_MARGIN)
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  // 原版 SelectedUsbProjectionMode setter（MainViewModel.cs:903-928）：
-                  //   选中项相同、或没有设备 ⇒ 直接返回；否则记下选择，
-                  //   若该设备已经有会话（Handle != 0），提示"正在按新模式重新连接"
-                  //   并重启会话 —— 因为协议模式是在建会话时一次性下发的，改不了活动会话。
-                  if (this.usbMode === index || this.selectedUdid.length === 0) {
-                    return;
-                  }
-                  this.usbMode = index;
-                  // Strings: UsbProjectionModeSelectedFormat
-                  this.settingsStatus = `已选择：${option.label}`;
-                  if (this.has_capture_session()) {
-                    // Strings: UsbProjectionModeRestarting
-                    this.settingsStatus = '正在按新模式重新连接当前有线设备...';
-                    // 单会话 ABI 必须先停稳再起：这里只登记目标模式，
-                    // 等 poll_status 看到 Stopped(6) 再按新协议重新开始（见 poll_status）。
-                    this.pendingRestartMode = this.usbMode;
-                    if (this.stop() !== 0) {
-                      // 停都停不下来，就别把"重启"挂在那儿等着某次正常停止后突然冒出来。
-                      this.pendingRestartMode = -1;
-                    }
-                  }
-                })
-              }, (option: UsbProjectionModeOption): string => option.label)
-            }
-            .width('100%')
-            .padding(2)
-            .margin({ top: 8 })
-            .backgroundColor(this.themePalette().CONTROL_FILL)
-            .borderRadius(RADIUS_CONTROL)
-            .border({ width: 1, color: this.themePalette().BORDER })
-
-            this.hint_text('仅应用于当前选中的有线设备。')  // Strings: UsbProjectionPerDeviceHint
-          }
-          .control_card(this.themePalette())
-
-          // ── 卡片 3：画面与声音 ──
-          Column() {
-            this.section_title('画面与声音', '')          // Strings: ImageAndSound
-            // Strings: RenderLimitHelp（Windows → 本地，见文件头替换清单）
-            this.hint_text('只限制本地渲染；不会改变来源分辨率，也不会强制 iOS 固定输出帧率')
-
-            this.field_label('渲染分辨率上限')            // Strings: RenderResolutionLimit
-            MaterialSelect({
-              options: RESOLUTION_PRESETS,
-              selectedIndex: this.resolutionPreset,
-              onSelect: (index: number): void => {
-                this.resolutionPreset = index;
-              },
-            })
-
-            this.field_label('本地渲染帧率上限')          // Strings: TargetFrameRate
-            MaterialSelect({
-              options: FRAME_RATE_OPTIONS,
-              selectedIndex: this.frameRateIndex,
-              onSelect: (index: number): void => {
-                this.frameRateIndex = index;
-              },
-            })
-
-            this.field_label('解码器')                    // Strings: DecoderPreferenceLabel
-            MaterialSelect({
-              options: DECODER_PREFERENCE_OPTIONS,
-              selectedIndex: this.decoderPreference,
-              onSelect: (index: number): void => {
-                this.decoderPreference = index;
-              },
-            })
-
-            // Strings: VideoPipelinePreferenceHelp（D3D → 鸿蒙，见文件头替换清单）
-            this.hint_text('软件兼容会关闭视频解码硬件加速，但鸿蒙预览仍会使用 GPU。解码器切换通常在下一关键帧生效。')
-
-            Row() {
-              Column() {
-                Text('应用画面设置')                      // Strings: ApplyVideoSettings
-                  .fontSize(13)
-                  .fontColor(this.themePalette().TEXT)
-                  .textAlign(TextAlign.Center)
-                  .width('100%')
-                  .height(34)
-                  .borderRadius(RADIUS_CONTROL)
-                  .backgroundColor(this.themePalette().CONTROL_FILL)
-                  .hoverEffect(HoverEffect.Highlight)
-                  .onClick((): void => {
-                    // 原版 ApplyVideoSettingsCommand：会话活着就立即应用，否则留给下次开始。
-                    // im_set_video_preferences 正是这个语义（CoreApi.cpp:1303 会同时改
-                    // 活动会话的 target fps 与预览渲染器的尺寸/帧率上限）。
-                    const code: number = setVideoPreferences(
-                      RESOLUTION_WIDTH[this.resolutionPreset],
-                      RESOLUTION_HEIGHT[this.resolutionPreset],
-                      FRAME_RATE_VALUES[this.frameRateIndex]);
-                    if (code === 0) {
-                      // Strings: VideoSettingsAppliedFormat "设置已提交：{0} · {1} fps · {2}"
-                      this.settingsStatus =
-                        `设置已提交：${RESOLUTION_SHORT[this.resolutionPreset]} · ${FRAME_RATE_LABELS[this.frameRateIndex]} fps · ${DECODER_PREFERENCE_LABELS[this.decoderPreference]}`;
-                      // 解码器偏好只有开始采集时才带得进去（C ABI 无对应 setter），
-                      // 正在投屏时如实说明它不会立即生效，而不是让人以为已经切了。
-                      if (this.has_capture_session() && this.decoderPreference !== 0) {
-                        this.settingsStatus += '；解码器偏好将在下次开始投屏时生效';
-                      }
-                    } else {
-                      this.settingsStatus = `画面设置未生效：${lastError()}`;
-                    }
-                  })
-              }
-              .layoutWeight(1)
-              Column().width(8)
-              Column() {
-                Text('更多设置')                          // Strings: MoreImageSettingsButton
-                  .fontSize(13)
-                  .fontColor(this.themePalette().TEXT)
-                  .textAlign(TextAlign.Center)
-                  .width('100%')
-                  .height(34)
-                  .borderRadius(RADIUS_CONTROL)
-                  .backgroundColor(this.themePalette().CONTROL_FILL)
-                  .hoverEffect(HoverEffect.Highlight)
-                  .onClick((): void => {
-                    // 原版 MoreImageSettingsButton → 画面调节子窗口。
-                    // 这里此前写的是「待接入 GLES 色彩矩阵」，属过时文案：
-                    // 色彩矩阵与子窗口都已就绪，点了应该真的打开。
-                    this.open_image_settings_window();
-                  })
-              }
-              .layoutWeight(1)
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            // 同上：动态文本必须内联。走 this.hint_text(this.settingsStatus) 的话，
-            // 「AirPlay 接收端已启动，正在向局域网广播…」这类提示永远不会显示出来。
-            if (this.settingsStatus.length > 0) {
-              Text(this.settingsStatus)
-                .fontSize(10)
-                .fontColor(this.themePalette().MUTED_TEXT)
-                .margin({ top: 8 })
-                .width('100%')
-            }
-
-            Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ top: 12, bottom: 11 })
-
-            Row() {
-              Checkbox({ name: 'audio_playback', group: 'audio' })
-                .select(this.audioEnabled)
-                .onChange((checked: boolean): void => {
-                  this.audioEnabled = checked;
-                  const result: number = setAudioEnabled(checked);
-                  if (result !== 0) {
-                    // Strings: AudioStateUpdateFailed
-                    this.settingsStatus = `无法更新声音播放状态：${lastError()}`;
-                  }
-                })
-              // Strings: PlayAudioWindows（Windows → 本机，见文件头替换清单）
-              Text('在本机播放声音').fontSize(12).fontColor(this.themePalette().TEXT).margin({ left: 8 })
-            }
-            .width('100%')
-
-            Row() {
-              Text('播放音量').fontSize(10).fontColor(this.themePalette().MUTED_TEXT)  // Strings: PlaybackVolume
-              Blank()
-              Text(`${this.volume.toFixed(0)}%`).fontSize(10).fontColor(this.themePalette().ACCENT_HOVER)
-            }
-            .width('100%')
-            .margin({ top: 8 })
-
-            Slider({ value: this.volume, min: 0, max: 100, step: 1 })
-              .onChange((value: number, mode: SliderChangeMode): void => {
-                this.volume = value;
-                if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                  setAudioVolume(value / 100.0);
-                }
-              })
-              .width('100%')
-              .margin({ top: 4 })
-          }
-          .control_card(this.themePalette())
-
-          // ── 卡片 4：蓝牙反控鼠标设置 ──
-          // 此前整卡压暗并写着"鸿蒙版尚未实现"。现在 BLE HID 外设已经落地
-          // （ets/common/BluetoothHidPeripheral.ets），所以取消灰化、换成真开关：
-          //
-          // ★ 但**取消灰化 ≠ 宣布可用**：这一版反控仍在实现阶段（iPhone 侧可能
-          //   始终不出现指针），所以卡片里必须有一条显眼的成熟度声明，按钮上的
-          //   「已广播」也只报"GATT 服务真的起来了"。两者不做区分就是典型的假成功。
-          //   · 开关：真的建 GATT 服务 + 开广播，失败原因原样报出
-          //     （801 = 本机蓝牙不支持外设角色，重试无用，必须让用户看见）
-          //   · 灵敏度：对应上游 AppliedBluetoothMouseSensitivity，
-          //     换算口径见 ReverseControlInput 文件头的说明
-          //   · 状态行：每轮 poll_status 刷新 —— 广播中/连上了谁/发了多少报表/
-          //     发送失败几次，都在这一行。反控"没反应"时这是唯一的定位出口。
-          Column() {
-            this.section_title('蓝牙反控鼠标设置', '')    // Strings: BluetoothMouseSettingsTitle
-
-            // ★ 成熟度声明（**必须在这里，且必须显眼**）。
-            //   这一版反控仍在实现阶段：GATT 服务能起来、iPhone 能在蓝牙列表里连上，
-            //   但 iPhone 侧至今可能**完全不出现指针**。卡片下面那些"真的建了 GATT
-            //   服务 / 真的在广播"的表述如果单独存在，会被读成"功能可用" ——
-            //   这条声明就是那一句的反面。WARNING 色 + 加粗，不做次要文案。
-            //   静态文案（不随状态变）⇒ 直接内联 Text，不需要 @Component 包装。
-            Text('⚠ 实验性功能（开发中）：反向控制仍在实现阶段，本版本不保证可用。'
-              + '请以「投屏 / 音频」为本版本的主要功能；反控遇到不能操控属当前预期，'
-              + '欢迎带「复制诊断」的输出提 issue。')
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.themePalette().WARNING)
-              .width('100%')
-              .margin({ top: 8 })
-
-            this.hint_text('把本机蓝牙作为 BLE HID 鼠标/键盘向 iPhone 广播。★ 手机上必须做两件事：①「设置 → 辅助功能 → 触控 → 辅助触控」开启（不开则 iOS 完全不显示指针）；② 在该页面「设备 → 蓝牙设备」里配对电脑广播出来的 HID 设备。蓝牙通道只支持单指指针与键盘，不能注入多指触控。')
-
-            Row() {
-              Button(this.bluetoothOn ? '停止蓝牙反向控制' : '开启蓝牙反向控制')
-                .fontSize(13)
-                .fontColor(this.themePalette().TEXT)
-                .backgroundColor(this.themePalette().CONTROL_FILL)
-                .borderRadius(RADIUS_CONTROL)
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  this.toggle_bluetooth_control();
-                })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            // ★ 键盘映射入口：对照上游「投屏设置 → 反向控制设置 → 键盘映射 → 管理键盘映射」。
-            //   它把电脑按键映射成 iPhone 屏幕触摸动作；本版本反控是蓝牙相对鼠标，动作的真实
-            //   下发待绝对触控后端，故这里只接管理/编辑器入口，并在窗口内诚实标注执行缺口。
-            Row() {
-              Button('管理键盘映射')
-                .fontSize(13)
-                .fontColor(this.themePalette().TEXT)
-                .backgroundColor(this.themePalette().CONTROL_FILL)
-                .borderRadius(RADIUS_CONTROL)
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  open_keyboard_mapping(this.appContext as common.UIAbilityContext);
-                })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            Row() {
-              Text('鼠标灵敏度').fontSize(10).fontColor(this.themePalette().MUTED_TEXT)
-              Blank()
-              Text(`${this.bluetoothSensitivity.toFixed(0)}%`)
-                .fontSize(10)
-                .fontColor(this.themePalette().ACCENT_HOVER)
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            Slider({ value: this.bluetoothSensitivity, min: 20, max: 300, step: 5 })
-              .onChange((value: number, mode: SliderChangeMode): void => {
-                this.bluetoothSensitivity = value;
-                if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                  ReverseControlInput.shared().setSensitivity(value);
-                }
-              })
-              .width('100%')
-              .margin({ top: 4 })
-
-            // ── HID 布局（工程对照开关）──
-            // 为什么要有这一行：鸿蒙发通知只能给 (serviceUuid, characteristicUuid)，
-            // 而 HOGP 的标准布局是 5 个共用 0x2A4D 的 Report 特征 ⇒ 通知落到哪一个
-            // 由协议栈决定。单特征布局（默认）是唯一让投递确定的走法；留切换入口是
-            // 为了让"到底是不是布局的问题"能被一次点击证伪。
-            // 文案是状态驱动的 ⇒ 内联 Text/Button（@Builder 按值传递会冻在首帧）。
-            Row() {
-              Text(`HID 布局：${this.hidLayoutText}`)
-                .fontSize(10)
-                .fontColor(this.themePalette().MUTED_TEXT)
-              Blank()
-              Button(this.hidLayoutSwitching ? '切换中…' : '切换布局')
-                .fontSize(11)
-                .fontColor(this.themePalette().TEXT)
-                .backgroundColor(this.themePalette().CONTROL_FILL)
-                .borderRadius(RADIUS_CONTROL)
-                .enabled(!this.hidLayoutSwitching)
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  this.switch_hid_layout();
-                })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            this.hint_text('单特征（默认）= 所有 report 共用一个 Report 特征、载荷首字节带 report id；多特征 = 上游 Windows 的 5 特征布局。鸿蒙发通知只能按 UUID 定位特征，只有单特征能让落点确定。切换会重建蓝牙服务，iPhone 需重连一次。')
-
-            // ★ 短摘要：第一眼该看见的一行。fontSize 12 + 强调色 + 加粗 ⇒ 比
-            //   下面 fontSize 9 的长串诊断醒目得多。"主机 读N 写N 订阅S + 配对
-            //   命中W" 是分水岭 —— 这一行不动笔就知道该不该再读下面那一长串。
-            //   订阅1 ⇒ 绿（链路通了）；其余 ⇒ 橙（要往下看 / 要点"与 iPhone 配对"）；
-            //   未启动/没开权限时显示"当前未开启蓝牙反向控制"作为占位。
-            Text(this.reverseShortDiag.length > 0
-              ? this.reverseShortDiag
-              : (this.bluetoothStatus !== ''
-                ? this.bluetoothStatus.split('·')[0]
-                : '当前未开启蓝牙反向控制（点上方按钮启用）'))
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.reverseShortDiag.indexOf('订阅1') !== -1
-                ? this.themePalette().SUCCESS
-                : this.themePalette().WARNING)
-              .margin({ top: 12 })
-              .width('100%')
-
-            // ── 取证与配对的三个动作 ──
-            // 「复制诊断」是这一轮的关键交付：上一轮把读数放在条带上，结果一条反馈都
-            // 没收到。一整段文本一次复制，用户不必在几个短句里找数字。
-            // 「与 iPhone 配对」补的是"鸿蒙声明不了要求加密"这个缺口：iOS 对 HID
-            // 要求加密链路，我们这侧没有 protection level 可设，只能主动发起或由
-            // 用户在手机上配对。
-            Row() {
-              Button('复制诊断')
-                .fontSize(11)
-                .fontColor(this.themePalette().TEXT)
-                .backgroundColor(this.themePalette().CONTROL_FILL)
-                .borderRadius(RADIUS_CONTROL)
-                .layoutWeight(1)
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  this.copy_diagnosis();
-                })
-              Button('与 iPhone 配对')
-                .fontSize(11)
-                .fontColor(this.themePalette().TEXT)
-                .backgroundColor(this.themePalette().CONTROL_FILL)
-                .borderRadius(RADIUS_CONTROL)
-                .margin({ left: 8 })
-                .layoutWeight(1)
-                .hoverEffect(HoverEffect.Highlight)
-                .onClick((): void => {
-                  this.pair_with_iphone();
-                })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            this.hint_text('若 iPhone 上始终没有指针：先在手机端确认「辅助触控」已开启，再点「复制诊断」把一段文本发我 —— 里面「主机: 读N 写N 订阅S」三项能直接区分"手机没来枚举"与"来了但不订阅"。')
-
-            // ★ 多行可换行（maxLines=10）：旧实现单行 + fontSize 9 的状态行
-            //   把所有诊断读数用 · 拼成一长串，单行截断后用户根本看不到 "主机
-            //   读N 写N 订阅S" 这一段 —— 上一轮"按钮找不到/没反应"的一半原因就
-            //   是这里。现在拆成两段：① 长串原文（多行可换行，能看全）②
-            //   "主机: 读X 写Y 订阅Z + 配对命中W" 这一行独立抽出来，**永远**
-            //   显示，让"iPhone 端配置问题 vs 投递问题"能一眼区分。
-            if (this.bluetoothStatus.length > 0) {
-              Text(this.bluetoothStatus)
-                .fontSize(10)
-                .fontColor(this.themePalette().MUTED_TEXT)
-                .margin({ top: 8 })
-                .width('100%')
-                .maxLines(10)
-            }
-          }
-          .control_card(this.themePalette())
-
-          // ── 卡片 5：视频应用投屏 ──
-          Column() {
-            this.section_title('视频应用投屏', '常驻')    // Strings: MediaCastTitle + WirelessServiceAlwaysOn
-            // Strings: MediaCastDescription
-            this.hint_text('接收视频 App 内“投屏”按钮发送的影片，不是控制中心的屏幕镜像。')
-            this.hint_text('鸿蒙版尚未实现（上游由 UxPlay 子进程 + FFmpeg 承担）。')
-          }
-          .control_card(this.themePalette())
-          .opacity(NOT_IMPLEMENTED_CARD_OPACITY)
-
-          // ── 卡片 6：应用设置 ──
-          Column() {
-            this.section_title('应用设置', '')            // Strings: AppPreferencesTitle
-            // 原版把「应用模式」放在**应用设置卡片内部**、排在最前，而非独立卡片：
-            // MainWindow.xaml 的 AdvancedSettingsCard 里 ApplicationModeLabel → 语言 → 主题
-            // （三者的 DetailLabel Margin 都是 0,10,0,5，本文件对应 field_label）。
-            // 此前把「应用模式」做成了顶部独立卡片 1，顺序与原版不一致，现按原版收进本卡片。
-            this.field_label(t('应用模式'))                  // Strings: ApplicationModeLabel
-            MaterialSelect({
-              options: APPLICATION_MODE_OPTIONS,
-              selectedIndex: this.appMode,
-              onSelect: (index: number): void => {
-                this.appMode = index;
-              },
-            })
-            this.field_label(t('界面语言'))                  // Strings: LanguageToolTip
-            MaterialSelect({
-              options: language_options(),
-              selectedIndex: this.languageIndex,
-              onSelect: (index: number): void => {
-                this.languageIndex = index;
-                set_language(index);
-                setTimeout((): void => {
-                  save_language_preference(index);
-                }, 0);
-              },
-            })
-            this.field_label(t('应用主题'))                  // Strings: ThemeTitle
-            MaterialSelect({
-              options: THEME_OPTIONS,
-              selectedIndex: this.themeIndex,
-              onSelect: (index: number): void => {
-                this.themeIndex = index;
-                AppStorage.setOrCreate(THEME_PREF_KEY, index);
-                recomputeThemeScheme();
-                this.sync_system_color_mode();
-                // 立即落盘：此前主题偏好只活在内存里，重启就丢。
-                save_theme_preference(index);
-              },
-            })
-
-            // ★ 2026-10-18 删除「光感效果」总开关 + 「光感强度」弱/中/强档位。
-            //   用户原话：「删除光感效果的开关，这个本来就没有用」。
-            //   根因：沉浸光感的**强度**在鸿蒙是系统设置（设置 > 桌面和个性化 >
-            //   沉浸光感），App 侧没有任何调节接口（官方文档已核对，用户此前的
-            //   论断被证实正确）⇒ UI 上放开关/档位只会让人以为调了其实没调。
-            //   辉光本身不受影响：GlowLayer 自行 @StorageLink 读 AppStorage，
-            //   强度保持用户上次选中的档位继续渲染，只是不再暴露控制入口。
-
-            // ── 最小化到托盘 ──
-            // ★ 2026-10-18 开关样式换成系统设置同款（用户截图指定）：Toggle +
-            //   ToggleType.Switch = 蓝色胶囊滑块。此前是「Text + 开启/关闭 Button」
-            //   自绘样式，与系统控件观感不一致。isOn 单向取自 @StorageLink，
-            //   变更时写回状态并落盘。
-            Row() {
-              Text(t('最小化到托盘'))
-                .fontSize(10)
-                .fontColor(this.themePalette().MUTED_TEXT)
-              Blank()
-              Toggle({ type: ToggleType.Switch, isOn: this.minimizeToTray })
-                .onChange((isOn: boolean): void => {
-                  this.minimizeToTray = isOn;
-                  save_tray_preferences(isOn);
-                })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            // ── 反控接管时是否收起本地指针 ──
-            // ★ 默认「保持可见」：反控这条链路还是实验性的，对端指针不一定动得
-            //   起来，藏掉本地指针就等于把唯一的位置反馈也拿走（用户明确要求
-            //   「反控时鼠标不要消失」）。想要上游那种观感的自己打开。
-            // ★ 2026-10-18 换成系统设置同款 Switch（Toggle + ToggleType.Switch）。
-            Row() {
-              Text(t('反控接管时收起指针'))
-                .fontSize(10)
-                .fontColor(this.themePalette().MUTED_TEXT)
-              Blank()
-              Toggle({ type: ToggleType.Switch, isOn: this.hidePointerOnTakeover })
-                .onChange((isOn: boolean): void => {
-                  this.hidePointerOnTakeover = isOn;
-                  // 关掉的那一拍必须立刻恢复：只改状态不调用的话，要等下一次
-                  // 500ms 轮询才自愈，中间那半秒鼠标是消失的。
-                  AppStorage.setOrCreate<boolean>(HIDE_POINTER_ON_TAKEOVER_KEY, isOn);
-                  save_hide_pointer_preference(isOn);
-                  this.apply_pointer_visibility();
-                })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-
-            // ★ 2026-10-23 删除「半透明窗口」开关 + 浓度档位 + 窗口参数读数：
-            //   全窗 backgroundEffect 磨砂在最小化 / 最大化 / 还原等系统窗口动画里
-            //   **每帧都要重算**，是掉帧最大单一来源，用户要求整体移除；
-            //   窗口背景随之固定为不透明实色（见 root_background_color()）。
-          }
-          .control_card(this.themePalette())
-
-          // ── 卡片 7：设置中心（打开各子窗口）──
-          Column() {
-            this.section_title('设置中心', '')            // Strings: SettingsCenterTitle
-            Column() {
-              SecondaryButton({
-                label: '画面调节',
-                on_action: (): void => {
-                  // 走同一个入口：传当前生效值，避免窗口滑杆与画面实际状态不一致。
-                  this.open_image_settings_window();
-                },
-              })
-              SecondaryButton({
-                label: t('高级设置'),
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => {
-                    open_advanced_settings(ctx, { width: 1280, height: 720, previewOnly: false });
-                  });
-                },
-              })
-              SecondaryButton({
-                label: t('关于'),
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => { open_about(ctx, 0); });
-                },
-              })
-              SecondaryButton({
-                label: t('开发者工具'),
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => { open_developer_tools(ctx); });
-                },
-              })
-              SecondaryButton({
-                label: '媒体输出设置',
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => { open_media_output_settings(ctx, false); });
-                },
-              })
-              SecondaryButton({
-                label: '投影设置',
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => { open_projection_settings(ctx); });
-                },
-              })
-              SecondaryButton({
-                label: '快捷键设置',
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => { open_shortcut_settings(ctx); });
-                },
-              })
-              SecondaryButton({
-                label: '蓝牙客户端绑定',
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => {
-                    // 真实客户端来自 BLE HID 外设当前的 GATT 连接（原版
-                    // BluetoothHidMouseService._clientStates）。一个都没有时窗口自己会
-                    // 退回演示数据并**在界面上标注**那是演示数据。
-                    open_bluetooth_client_binding(ctx, this.selectedName, clients_from_hid(),
-                      '', (selectedId: string | null): void => {
-                        this.settingsStatus = selectedId === null
-                          ? '蓝牙客户端绑定已取消'
-                          : `已选择蓝牙客户端：${selectedId}`;
-                      });
-                  });
-                },
-              })
-              SecondaryButton({
-                label: '设备绑定',
-                on_action: (): void => {
-                  this.launch_subwindow((ctx: common.Context): void => { open_device_binding(ctx, []); });
-                },
-              })
-            }
-            .width('100%')
-            .margin({ top: 8 })
-          }
-          .control_card(this.themePalette())
+      if (this.settingsCategory === 'projection') {
+        Scroll() {
+          this.settings_projection_page()
         }
         .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+        .align(Alignment.Top)
+      } else if (this.settingsCategory === 'control') {
+        Scroll() {
+          this.settings_control_page()
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+        .align(Alignment.Top)
+      } else {
+        Scroll() {
+          this.settings_application_page()
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+        .align(Alignment.Top)
       }
-      .layoutWeight(1)
-      .width('100%')
-      .scrollBar(BarState.Auto)
+
     }
-    .width(DEVICE_PANEL_WIDTH)
+    .width(316)
     .height('100%')
     .padding(16)
-    .workspace_card(this.themePalette())
+    .backgroundColor(this.themePalette().CONTROL_FILL)
+    .borderRadius(16)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+  }
+
+  @Builder
+  settings_tab_item(label: string, active: boolean, cat: string) {
+    Column() {
+      Text(label)
+        .fontSize(12)
+        .fontWeight(active ? 600 : FontWeight.Normal)
+        .fontColor(active ? this.themePalette().TEXT : this.themePalette().MUTED_TEXT)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+      Divider()
+        .color(active ? this.themePalette().ACCENT : Color.Transparent)
+        .strokeWidth(3)
+        .borderRadius(2)
+        .width('66%')
+        .margin({ bottom: 1 })
+    }
+    .height(44)
+    .justifyContent(FlexAlign.SpaceBetween)
+    .layoutWeight(1)
+    .onClick((): void => {
+      this.set_settings_category(cat);
+    })
+  }
+
+  @Builder
+  sec_title(title: string) {
+    Text(title)
+      .fontSize(13)
+      .fontWeight(600)
+      .fontColor(this.themePalette().TEXT)
+      .width('100%')
+      .margin({ bottom: 10 })
+  }
+
+  @Builder
+  opt_line(text: string) {
+    if (!this.hideInterfaceDescriptions && text.length > 0) {
+      Text(text)
+        .fontSize(12)
+        .fontColor(this.themePalette().MUTED_TEXT)
+        .width('100%')
+        .margin({ top: 6, bottom: 4 })
+    }
+  }
+
+  @Builder
+  status_line(text: string) {
+    if (text.length > 0) {
+      Text(text)
+        .fontSize(12)
+        .fontColor(this.themePalette().MUTED_TEXT)
+        .width('100%')
+        .margin({ top: 6, bottom: 2 })
+    }
+  }
+
+  @Builder
+  check_row(label: string, checked: boolean, enabled: boolean, tag: string) {
+    Row() {
+      Checkbox({ name: label, group: 'settings_' + tag })
+        .select(checked)
+        .selectedColor(this.themePalette().ACCENT)
+        .width(20)
+        .height(20)
+        .enabled(enabled)
+        .onChange((val: boolean): void => { this.set_flag(tag, val); })
+      Text(label)
+        .fontSize(13)
+        .fontColor(enabled ? this.themePalette().TEXT : this.themePalette().MUTED_TEXT)
+        .margin({ left: 8 })
+        .layoutWeight(1)
+        .onClick((): void => {
+          if (enabled) this.set_flag(tag, !checked);
+        })
+    }
+    .width('100%')
+    .padding({ top: 6, bottom: 6 })
+  }
+
+  @Builder
+  btn_row(label: string, tag: string) {
+    Row() {
+      Text(label)
+        .fontSize(13)
+        .fontColor(this.themePalette().TEXT)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(40)
+    .padding({ left: 12, right: 12 })
+    .backgroundColor(this.themePalette().CONTROL_FILL)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+    .borderRadius(12)
+    .margin({ top: 6 })
+    .hoverEffect(HoverEffect.Highlight)
+    .onClick((): void => { this.do_action(tag); })
+  }
+
+  @Builder
+  pref_row(label: string, value: string, labels: string[], selected: number, tag: string) {
+    Row() {
+      Text(label)
+        .fontSize(13)
+        .fontColor(this.themePalette().TEXT)
+        .layoutWeight(2)
+        .maxLines(1)
+      Text(value)
+        .fontSize(13)
+        .fontColor(this.themePalette().MUTED_TEXT)
+        .textAlign(TextAlign.End)
+        .layoutWeight(3)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text('›')
+        .fontSize(16)
+        .fontColor(this.themePalette().MUTED_TEXT)
+        .margin({ left: 12, right: 3 })
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+    .borderRadius(7)
+    .hoverEffect(HoverEffect.Highlight)
+    .bindMenu(this.make_menu(labels, selected, (idx: number): void => { this.on_pref_pick(tag, idx); }))
+  }
+
+  @Builder
+  settings_projection_page() {
+    Column() {
+      if (!this.has_device()) {
+        Text(t_key('SettingsProjectionEmptyHint'))
+          .fontSize(12)
+          .fontColor(this.themePalette().MUTED_TEXT)
+          .width('100%')
+          .margin({ bottom: 10 })
+      }
+
+      Row() {
+        Text(t_key('ProjectionProtocolTitle'))
+          .fontSize(13).fontWeight(600).fontColor(this.themePalette().TEXT).layoutWeight(1)
+        Stack({ alignContent: Alignment.Center }) {
+          Text('i').fontSize(12).fontColor(this.themePalette().ACCENT).fontWeight(FontWeight.Bold)
+        }
+        .width(22).height(22).borderRadius(11)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+        .onClick((): void => { this.do_action('protocol_info'); })
+      }
+      .width('100%').margin({ bottom: 10 })
+
+      Row() {
+        ForEach(USB_PROJECTION_MODES, (option: UsbProjectionModeOption): void => {
+          Column() {
+            Text(option.label)
+              .fontSize(12)
+              .fontWeight(this.usbMode === option.mode ? 600 : FontWeight.Normal)
+              .fontColor(this.usbMode === option.mode ? this.themePalette().ACCENT : this.themePalette().TEXT)
+              .textAlign(TextAlign.Center)
+              .width('100%')
+              .maxLines(1)
+          }
+          .layoutWeight(1)
+          .height(38)
+          .justifyContent(FlexAlign.Center)
+          .margin(2)
+          .padding({ left: 7, right: 7 })
+          .borderRadius(10)
+          .backgroundColor(this.usbMode === option.mode ? this.themePalette().CONTROL_FILL : Color.Transparent)
+          .border({ width: 1, color: this.usbMode === option.mode ? this.themePalette().ACCENT : this.themePalette().BORDER_SOFT })
+          .onClick((): void => {
+            if (this.usbMode === option.mode || this.selectedUdid.length === 0) return;
+            this.usbMode = option.mode;
+            this.save_ui_pref('usbProjectionMode', this.usbMode);
+            if (this.has_capture_session()) {
+              this.pendingRestartMode = this.usbMode;
+              if (this.stop() !== 0) this.pendingRestartMode = -1;
+            }
+          })
+        }, (option: UsbProjectionModeOption): string => String(option.mode) + '_' + String(this.usbMode))
+      }
+      .width('100%')
+
+      this.opt_line(t_key('UsbProjectionPerDeviceHint'))
+      this.wireless_settings_block()
+
+      this.section_divider()
+      Row() {
+        Text(t_key('PictureSettingsTitle'))
+          .fontSize(13).fontWeight(600).fontColor(this.themePalette().TEXT).layoutWeight(1)
+        Button(t_key('MoreImageSettingsButton'))
+          .fontSize(12).fontColor(this.themePalette().TEXT)
+          .backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+          .borderRadius(12)
+          .height(30)
+          .onClick((): void => { this.run_tool_action('image'); })
+      }
+      .width('100%').margin({ bottom: 6 })
+
+      this.opt_line(t_key('VideoSettingsAutomaticHelp'))
+      Row() {
+        Column() {
+          Text(t_key('RenderResolutionLimit')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ bottom: 4 })
+          MaterialSelect({
+            options: RESOLUTION_PRESETS,
+            selectedIndex: this.resolutionPreset,
+            onSelect: (index: number): void => { this.resolutionPreset = index; },
+          })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ right: 6 })
+
+        Column() {
+          Text(t_key('TargetFrameRate')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ bottom: 4 })
+          MaterialSelect({
+            options: FRAME_RATE_OPTIONS,
+            selectedIndex: this.frameRateIndex,
+            onSelect: (index: number): void => { this.frameRateIndex = index; },
+          })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 6 })
+      }
+      .width('100%').margin({ top: 8, bottom: 8 })
+
+      Text(t_key('DecoderPreferenceLabel'))
+        .fontSize(12).fontColor(this.themePalette().TEXT).width('100%').margin({ bottom: 4 })
+      MaterialSelect({
+        options: DECODER_PREFERENCE_OPTIONS,
+        selectedIndex: this.decoderPreference,
+        onSelect: (index: number): void => { this.decoderPreference = index; },
+      })
+      this.opt_line(t_key('VideoPipelinePreferenceHelp'))
+
+      Column() {
+        this.check_row(t_key('FrameInterpolationLabel'), this.frameInterpolationEnabled, true, 'frameInterpolation')
+        if (this.frameInterpolationEnabled) {
+          this.opt_line(t_key('FrameInterpolationHelp'))
+          Text(t_key('InterpolationModeLabel')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ top: 4, bottom: 4 })
+          MaterialSelect({
+            options: [{ value: 'RIFE' }, { value: 'DLSS' }, { value: 'FSR' }],
+            selectedIndex: this.interpolationModeIdx,
+            onSelect: (index: number): void => { this.interpolationModeIdx = index; this.save_ui_pref('interpolationModeIdx', index); },
+          })
+        }
+      }
+      .width('100%').padding(8).margin({ top: 8 }).borderRadius(12)
+      .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.status_line(this.settingsStatus)
+
+      this.section_divider()
+      this.sec_title(t_key('ProjectionAudioTitle'))
+      Column() {
+        Row() {
+          Row() {
+            Row().width(6).height(6).borderRadius(3).backgroundColor(this.projectionAudioRoute === 0 ? this.themePalette().ACCENT : this.themePalette().MUTED_TEXT)
+            Text(t_key('ProjectionAudioWindows')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ left: 6 })
+          }.padding(8).layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(8)
+          .backgroundColor(this.projectionAudioRoute === 0 ? this.themePalette().CONTROL_FILL : Color.Transparent)
+          .onClick((): void => { this.set_flag('audioRoute0', true); })
+
+          Row() {
+            Row().width(6).height(6).borderRadius(3).backgroundColor(this.projectionAudioRoute === 1 ? this.themePalette().ACCENT : this.themePalette().MUTED_TEXT)
+            Text(t_key('ProjectionAudioDevice')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ left: 6 })
+          }.padding(8).layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(8)
+          .backgroundColor(this.projectionAudioRoute === 1 ? this.themePalette().CONTROL_FILL : Color.Transparent)
+          .onClick((): void => { this.set_flag('audioRoute1', true); })
+        }
+        .width('100%')
+
+        if (this.projectionAudioRoute === 0) {
+          Row() {
+            Text(t_key('PlaybackVolume')).fontSize(12).fontColor(this.themePalette().TEXT).layoutWeight(1)
+            Text(Math.round(this.volume) + '%').fontSize(12).fontColor(this.themePalette().MUTED_TEXT)
+          }.width('100%').margin({ top: 8 })
+          Slider({ value: this.volume, min: 0, max: 100, step: 1 })
+            .selectedColor(this.themePalette().ACCENT)
+            .onChange((value: number, mode: SliderChangeMode): void => {
+              this.volume = value;
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                setAudioVolume(value / 100.0);
+              }
+            })
+            .width('100%')
+          this.check_row(t_key('ProjectionAudioSync'), this.projectionLipSync, true, 'projectionLipSync')
+        }
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.section_divider()
+      this.sec_title(t_key('BluetoothObsTitle'))
+      this.opt_line(t_key('BluetoothObsBluetoothRequirement'))
+      Column() {
+        this.check_row(t_key('BluetoothObsEnable'), this.bluetoothObsEnabled, true, 'bluetoothObs')
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.section_divider()
+      this.sec_title(t_key('UsbActionsTitle'))
+      Column() {
+        this.check_row(t_key('UsbAutoMirroringTitle'), this.usbAutoMirroring, true, 'usbAutoMirroring')
+        this.opt_line(t_key('UsbAutoMirroringDescription'))
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ top: 4, bottom: 4 })
+        this.check_row(t_key('UsbAutoPreviewTitle'), this.usbAutoPreview, true, 'usbAutoPreview')
+        this.opt_line(t_key('UsbAutoPreviewDescription'))
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ top: 4, bottom: 4 })
+        this.check_row(t_key('UsbAutoVirtualCameraTitle'), this.usbAutoVirtualCamera, true, 'usbAutoVirtualCamera')
+        this.opt_line(t_key('UsbAutoVirtualCameraDescription'))
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.section_divider()
+      this.sec_title(t_key('IndependentWindowLayoutTitle'))
+      this.opt_line(t_key('IndependentWindowLayoutGlobalHelp'))
+      MaterialSelect({
+        options: [
+          { value: t_key('IndependentWindowLayoutUseLast') },
+          { value: t_key('IndependentWindowLayoutAutomatic') },
+          { value: t_key('IndependentWindowLayoutPreset') },
+          { value: t_key('IndependentWindowLayoutCustom') },
+        ],
+        selectedIndex: this.independentLayoutMode,
+        onSelect: (index: number): void => { this.independentLayoutMode = index; this.save_ui_pref('independentLayoutMode', index); },
+      }).margin({ top: 4, bottom: 6 })
+      if (this.independentLayoutMode === 2) {
+        this.btn_row(t_key('IndependentWindowLayoutSaveCurrent'), 'layout_save_preset')
+      }
+      if (this.independentLayoutMode === 3) {
+        this.opt_line(t_key('IndependentWindowLayoutHelp'))
+        Row() {
+          TextInput({ text: this.layoutXText, placeholder: t_key('IndependentWindowLayoutX') })
+            .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL).borderRadius(8)
+            .layoutWeight(1).margin({ right: 4 })
+            .onChange((v: string): void => { this.layoutXText = v; })
+          TextInput({ text: this.layoutYText, placeholder: t_key('IndependentWindowLayoutY') })
+            .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL).borderRadius(8)
+            .layoutWeight(1).margin({ left: 4 })
+            .onChange((v: string): void => { this.layoutYText = v; })
+        }.width('100%').margin({ top: 6 })
+        Row() {
+          TextInput({ text: this.layoutWText, placeholder: t_key('IndependentWindowLayoutWidth') })
+            .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL).borderRadius(8)
+            .layoutWeight(1).margin({ right: 4 })
+            .onChange((v: string): void => { this.layoutWText = v; })
+          TextInput({ text: this.layoutHText, placeholder: t_key('IndependentWindowLayoutHeight') })
+            .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL).borderRadius(8)
+            .layoutWeight(1).margin({ left: 4 })
+            .onChange((v: string): void => { this.layoutHText = v; })
+        }.width('100%').margin({ top: 6 })
+      }
+
+      this.btn_row(t_key('AdvancedSettings'), 'advanced_settings')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ bottom: 24 })
+  }
+
+  @Builder
+  wireless_settings_block() {
+    Column() {
+      Text(t_key('WirelessReceiverTitle'))
+        .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.themePalette().TEXT)
+        .width('100%').margin({ top: 12, bottom: 6 })
+      this.check_row(t_key('WirelessServiceAlwaysOn'), this.wirelessAutoStart, true, 'wirelessAutoStart')
+
+      MaterialSelect({
+        options: WIRELESS_PROFILE_OPTIONS,
+        selectedIndex: this.wirelessProfile,
+        onSelect: (index: number): void => { this.wirelessProfile = index; },
+      }).margin({ top: 4 })
+      this.opt_line(t_key('WirelessResolutionHelp'))
+
+      Text(t_key('WirelessReceiverNameLabel')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ top: 6, bottom: 4 })
+      TextInput({ text: this.wirelessName, placeholder: t_key('WirelessReceiverNameLabel') })
+        .fontSize(12).fontColor(this.themePalette().TEXT)
+        .backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+        .borderRadius(8)
+        .onChange((v: string): void => { this.wirelessName = v; })
+
+      Text(t_key('WirelessRaopPortLabel')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ top: 8, bottom: 4 })
+      TextInput({ text: this.wirelessRaopPort, placeholder: '5001' })
+        .fontSize(12).fontColor(this.themePalette().TEXT)
+        .backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+        .borderRadius(8)
+        .onChange((v: string): void => { this.wirelessRaopPort = v; this.save_ui_pref('wirelessRaopPort', v); })
+      this.opt_line(t_key('WirelessRaopPortHelp'))
+
+      Button(t_key('ApplyWirelessSettings'))
+        .fontSize(13).fontColor(this.themePalette().TEXT)
+        .backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+        .borderRadius(12)
+        .width('100%').height(40)
+        .margin({ top: 10 })
+        .enabled(!this.airplayTransitioning)
+        .onClick((): void => { this.apply_wireless(); })
+
+      Row() {
+        Ellipse().width(6).height(6).fill(this.airplay_running() ? this.themePalette().SUCCESS : this.themePalette().MUTED_TEXT)
+        Text(this.wireless_applied_text()).fontSize(12).fontColor(this.themePalette().MUTED_TEXT).margin({ left: 8 }).layoutWeight(1)
+      }
+      .width('100%').margin({ top: 8 })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  settings_control_page() {
+    Column() {
+      this.sec_title(t_key('ControlInputTitle'))
+      Row() {
+        MaterialSelect({
+          options: this.control_input_mode_options(),
+          selectedIndex: this.controlInputModeIdx,
+          onSelect: (index: number): void => {
+            this.controlInputModeIdx = index;
+            this.save_ui_pref('controlInputModeIdx', index);
+          },
+        }).layoutWeight(1)
+        Stack({ alignContent: Alignment.Center }) {
+          Text('i').fontSize(12).fontColor(this.themePalette().ACCENT).fontWeight(FontWeight.Bold)
+        }
+        .width(28).height(28).borderRadius(14)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+        .margin({ left: 8 })
+        .onClick((): void => { this.do_action('control_input_info'); })
+      }
+      .width('100%')
+      this.opt_line(t_key('ControlInputCameraWarning'))
+      this.btn_row(t_key('ControlInputReconnect'), 'control_reconnect')
+
+      this.section_divider()
+      this.sec_title(t_key('MirroringAutoControlTitle'))
+      MaterialSelect({
+        options: this.mirroring_auto_options(),
+        selectedIndex: this.mirroringAutoControlMode,
+        onSelect: (index: number): void => {
+          this.mirroringAutoControlMode = index;
+          this.save_ui_pref('mirroringAutoControlMode', index);
+          this.autoControlSessionTried = false;
+          this.apply_mirroring_auto_control();
+        },
+      })
+      this.opt_line(t_key('MirroringAutoControlDescription'))
+
+      this.section_divider()
+      this.sec_title(t_key('FlowTitle'))
+      this.opt_line(t_key('FlowHelp'))
+      Row() {
+        FluentSymbol({ iconName: 'Play20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        Text(t_key('FlowOpen')).fontSize(13).fontColor(this.themePalette().TEXT).margin({ left: 8 })
+      }
+      .justifyContent(FlexAlign.Center).width('100%').height(40)
+      .backgroundColor(this.themePalette().CONTROL_FILL)
+      .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+      .borderRadius(12).margin({ top: 6 })
+      .onClick((): void => { this.do_action('flow_open'); })
+
+      this.section_divider()
+      this.sec_title(t_key('PreviewInputTitle'))
+      Column() {
+        this.check_row(t_key('FrameButtonsLabel'), this.previewFrameButtons, true, 'previewFrameButtons')
+        this.opt_line(t_key('FrameButtonsDescription'))
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ top: 4, bottom: 4 })
+        this.check_row(t_key('BackgroundPreviewInput'), this.previewBackgroundInput, true, 'previewBackgroundInput')
+        this.opt_line(t_key('BackgroundPreviewInputDescription'))
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.section_divider()
+      this.sec_title(t_key('SettingsKeyboard'))
+      this.opt_line(t_key('NativeKeyboardDescription'))
+      Row() {
+        Button(this.nativeKeyboardShown ? t_key('NativeKeyboardShown') : t_key('NativeKeyboardHidden'))
+          .fontSize(12).fontColor(this.themePalette().TEXT)
+          .backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+          .borderRadius(12).height(40).layoutWeight(1).margin({ right: 4 })
+          .onClick((): void => { this.do_action('toggle_native_keyboard'); })
+        Button(t_key('OpenShortcutSettings'))
+          .fontSize(12).fontColor(this.themePalette().TEXT)
+          .backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+          .borderRadius(12).height(40).layoutWeight(1).margin({ left: 4 })
+          .onClick((): void => { this.do_action('shortcut_settings'); })
+      }
+      .width('100%').margin({ top: 6 })
+
+      this.section_divider()
+      this.sec_title(t_key('MappingTitle'))
+      this.opt_line(t_key('MappingDescription'))
+      Row() {
+        FluentSymbol({ iconName: 'Keyboard20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        Text(t_key('MappingManage')).fontSize(13).fontColor(this.themePalette().TEXT).margin({ left: 8 })
+      }
+      .justifyContent(FlexAlign.Center).width('100%').height(40)
+      .backgroundColor(this.themePalette().CONTROL_FILL)
+      .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+      .borderRadius(12).margin({ top: 6 })
+      .onClick((): void => { this.do_action('keyboard_mapping'); })
+
+      this.section_divider()
+      this.sec_title(t_key('ClipboardGroup'))
+      Column() {
+        this.check_row(t_key('ClipboardAutoSyncToWindows'), this.clipboardAutoSync, true, 'clipboardAutoSync')
+        this.check_row(t_key('ImageClipboard'), this.clipboardImageCopy, true, 'clipboardImageCopy')
+        this.opt_line(t_key('ImageHelp'))
+        Row() {
+          Button(t_key('PushImage'))
+            .fontSize(12).fontColor(this.themePalette().TEXT)
+            .backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+            .borderRadius(12).height(38).layoutWeight(1).margin({ right: 4 })
+            .onClick((): void => { this.do_action('clipboard_push'); })
+          Button(t_key('PullImage'))
+            .fontSize(12).fontColor(this.themePalette().TEXT)
+            .backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+            .borderRadius(12).height(38).layoutWeight(1).margin({ left: 4 })
+            .onClick((): void => { this.do_action('clipboard_pull'); })
+        }.width('100%').margin({ top: 6 })
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.section_divider()
+      this.sec_title(t_key('BluetoothPointerModeTitle'))
+      MaterialSelect({
+        options: [
+          { value: t_key('BluetoothModeHidden') },
+          { value: t_key('BluetoothModeVisual') },
+          { value: t_key('BluetoothModeAbsolute') },
+        ],
+        selectedIndex: this.bluetoothPointerMode,
+        onSelect: (index: number): void => {
+          this.bluetoothPointerMode = index;
+          this.save_ui_pref('bluetoothPointerMode', index);
+        },
+      })
+      this.opt_line(this.bluetoothPointerHint())
+
+      this.section_divider()
+      this.sec_title(t_key('SettingsMouseDirection'))
+      this.opt_line(t_key('DeviceControlSettingsScope'))
+      this.opt_line(t_key('SettingsScopeMouseDirection'))
+      this.opt_line(t_key('BluetoothMouseDirectionHelp'))
+      Row() {
+        Column() {
+          Text(t_key('BluetoothPortraitMouseDirection')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ bottom: 4 })
+          MaterialSelect({
+            options: this.bluetooth_direction_options(),
+            selectedIndex: this.mousePortraitDir,
+            onSelect: (index: number): void => { this.mousePortraitDir = index; },
+          })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ right: 4 })
+        Column() {
+          Text(t_key('BluetoothLandscapeMouseDirection')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ bottom: 4 })
+          MaterialSelect({
+            options: this.bluetooth_direction_options(),
+            selectedIndex: this.mouseLandscapeDir,
+            onSelect: (index: number): void => { this.mouseLandscapeDir = index; },
+          })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 4 })
+      }.width('100%').margin({ top: 6 })
+      Row() {
+        this.check_row(t_key('BluetoothReverseHorizontal'), this.mouseReverseH, true, 'mouseReverseH')
+        this.check_row(t_key('BluetoothReverseVertical'), this.mouseReverseV, true, 'mouseReverseV')
+      }.width('100%')
+      this.btn_row(t_key('SettingsApplyMouseDirection'), 'apply_mouse_direction')
+
+      this.section_divider()
+      this.sec_title(t_key('SettingsBluetoothMouse'))
+      this.opt_line(t_key('DeviceControlSettingsScope'))
+      Row() {
+        Text(t_key('BluetoothMouseSensitivity')).fontSize(12).fontColor(this.themePalette().TEXT).layoutWeight(1)
+        Text(String(this.bluetoothSensitivity) + '%').fontSize(12).fontColor(this.themePalette().MUTED_TEXT)
+      }.width('100%')
+      Slider({ value: this.bluetoothSensitivity, min: 20, max: 300, step: 5 })
+        .selectedColor(this.themePalette().ACCENT)
+        .onChange((value: number, mode: SliderChangeMode): void => {
+          this.bluetoothSensitivity = value;
+          if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            ReverseControlInput.shared().setSensitivity(value);
+            this.save_ui_pref('bluetoothSensitivity', value);
+          }
+        })
+        .width('100%')
+      Row() {
+        Text(t_key('BluetoothWheelSensitivity')).fontSize(12).fontColor(this.themePalette().TEXT).layoutWeight(1)
+        Text(String(this.bluetoothWheelSensitivity) + '%').fontSize(12).fontColor(this.themePalette().MUTED_TEXT)
+      }.width('100%').margin({ top: 6 })
+      Slider({ value: this.bluetoothWheelSensitivity, min: 20, max: 300, step: 5 })
+        .selectedColor(this.themePalette().ACCENT)
+        .onChange((value: number, mode: SliderChangeMode): void => {
+          this.bluetoothWheelSensitivity = value;
+          if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            this.save_ui_pref('bluetoothWheelSensitivity', value);
+          }
+        })
+        .width('100%')
+      this.btn_row(t_key('SettingsApplyBluetoothSensitivity'), 'apply_bt_sensitivity')
+      this.check_row(t_key('WheelZoom'), this.wheelZoomEnabled, true, 'wheelZoom')
+      this.opt_line(t_key('WheelHelp'))
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ bottom: 24 })
+  }
+
+  @Builder
+  settings_application_page() {
+    Column() {
+      this.sec_title(t_key('AppPreferencesTitle'))
+      Column() {
+        this.pref_row(t_key('LanguageToolTip'), this.safe_label(this.language_labels(), this.languageIndex),
+          this.language_labels(), this.languageIndex, 'language')
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8 })
+        this.pref_row(t_key('ThemeTitle'), this.safe_label(this.theme_labels(), this.themeIndex),
+          this.theme_labels(), this.themeIndex, 'theme')
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8 })
+        this.pref_row(t_key('ApplicationModeLabel'),
+          this.appModeTray ? t_key('ApplicationModeTray') : this.safe_label(this.app_mode_labels(), this.appMode),
+          this.app_mode_labels(), this.appModeTray ? 2 : this.appMode, 'appMode')
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      Column() {
+        this.check_row(t_key('HideInterfaceDescriptionsLabel'), this.hideInterfaceDescriptions, true, 'hideInterfaceDescriptions')
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8 })
+        this.check_row(t_key('HidePreviewToolbarLabel'), this.hidePreviewToolbar, true, 'hidePreviewToolbar')
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8 })
+        this.check_row(t_key('HidePreviewStatusBarLabel'), this.hidePreviewStatusBar, true, 'hidePreviewStatusBar')
+      }
+      .width('100%').padding(8).margin({ top: 10 }).borderRadius(12)
+      .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      Row() {
+        Button(t_key('ToolbarCustomize'))
+          .fontSize(12).fontColor(this.themePalette().TEXT)
+          .backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+          .borderRadius(12).height(40).layoutWeight(1).margin({ right: 4 })
+          .onClick((): void => { this.open_toolbar_customize(false); })
+        Button(t_key('StatusBarCustomize'))
+          .fontSize(12).fontColor(this.themePalette().TEXT)
+          .backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+          .borderRadius(12).height(40).layoutWeight(1).margin({ left: 4 })
+          .onClick((): void => { this.open_toolbar_customize(true); })
+      }
+      .width('100%').margin({ top: 8 })
+      this.opt_line(this.app_mode_visibility_hint())
+      this.status_line(this.settingsStatus)
+
+      this.section_divider()
+      this.sec_title(t_key('MainPreviewAppearanceTitle'))
+      Column() {
+        this.check_row(t_key('MainPreviewRoundedCorners'), this.mainPreviewRoundedCorners, true, 'mainPreviewRoundedCorners')
+        Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8 })
+        this.check_row(t_key('MainPreviewPhoneFrame'), this.mainPreviewPhoneFrame, this.mainPreviewRoundedCorners, 'mainPreviewPhoneFrame')
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.section_divider()
+      this.sec_title(t_key('IndependentPreviewAppearanceTitle'))
+      Column() {
+        this.check_row(t_key('MainPreviewPhoneFrame'), false, false, 'noop_frame')
+        this.opt_line(t_key('ProjectionPhoneFrameHelp'))
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+      Text(t_key('PreviewDeviceFrameColorLabel')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ top: 8, bottom: 4 })
+      this.opt_line(t_key('PreviewDeviceFrameColorHelp'))
+      MaterialSelect({
+        options: this.frame_color_options(),
+        selectedIndex: this.projectionFrameColorIdx,
+        onSelect: (index: number): void => { this.projectionFrameColorIdx = index; this.save_ui_pref('projectionFrameColorIdx', index); },
+      })
+
+      this.section_divider()
+      this.sec_title(t_key('UsbDeviceStatusTitle'))
+      Column() {
+        this.opt_line(t_key('UsbHealthTitle'))
+        this.opt_line(t_key('UsbHealthDescription'))
+        Row() {
+          Button(t_key('UsbHealthRefresh'))
+            .fontSize(12).fontColor(this.themePalette().TEXT)
+            .backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+            .borderRadius(12).height(32)
+            .onClick((): void => { this.refresh(); })
+          Text(this.driverState).fontSize(12).fontColor(this.themePalette().MUTED_TEXT).margin({ left: 10 }).layoutWeight(1).maxLines(1)
+        }.width('100%').margin({ top: 6 })
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      this.section_divider()
+      this.sec_title(t_key('FileDropBehavior'))
+      MaterialSelect({
+        options: [
+          { value: t_key('FileDropSharedFiles') },
+          { value: t_key('FileDropNekoDrop') },
+          { value: t_key('LanSession') },
+        ],
+        selectedIndex: this.fileDropBehavior,
+        onSelect: (index: number): void => { this.fileDropBehavior = index; this.save_ui_pref('fileDropBehavior', index); },
+      })
+      if (this.fileDropBehavior === 2) {
+        this.btn_row(t_key('TransferTitle'), 'open_transfer_window')
+      } else if (this.fileDropBehavior === 1) {
+        this.opt_line(t_key('NekoDropUsage'))
+        Row() {
+          Button(t_key('NekoDropAuto'))
+            .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12).height(36)
+            .layoutWeight(1).margin({ right: 4 })
+            .onClick((): void => { this.do_action('nekodrop_auto'); })
+          Button(t_key('NekoDropBrowse'))
+            .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+            .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12).height(36)
+            .layoutWeight(1).margin({ left: 4 })
+            .onClick((): void => { this.do_action('nekodrop_browse'); })
+        }.width('100%').margin({ top: 6 })
+      }
+
+      this.section_divider()
+      this.sec_title(t_key('IpaProfilesTitle'))
+      this.btn_row(t_key('IpaManageProfiles'), 'ipa_profiles')
+
+      this.section_divider()
+      this.sec_title(t_key('NetworkProxyTitle'))
+      this.opt_line(t_key('NetworkProxyModeLabel'))
+      MaterialSelect({
+        options: [
+          { value: t_key('NetworkProxyModeDefault') },
+          { value: t_key('NetworkProxyModeDirect') },
+          { value: t_key('NetworkProxyModeManual') },
+        ],
+        selectedIndex: this.networkProxyMode,
+        onSelect: (index: number): void => { this.networkProxyMode = index; this.save_ui_pref('networkProxyMode', index); },
+      })
+      Text(t_key('NetworkProxyAddressLabel')).fontSize(12).fontColor(this.themePalette().TEXT).margin({ top: 8, bottom: 4 })
+      TextInput({ text: this.networkProxyAddress, placeholder: t_key('NetworkProxyAddressLabel') })
+        .fontSize(12).fontColor(this.themePalette().TEXT)
+        .backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+        .borderRadius(8).enabled(false)
+      this.opt_line(t_key('NetworkProxyAddressHelp'))
+      this.opt_line(t_key('NetworkProxyRestartHelp'))
+
+      this.section_divider()
+      this.sec_title(t_key('SettingsMaintenance'))
+      this.btn_row(t_key('SetupReopen'), 'setup_reopen')
+      this.btn_row(t_key('AboutTitle'), 'about_open')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ bottom: 24 })
+  }
+
+  @Builder
+  section_divider() {
+    Column()
+      .width('100%')
+      .height(1)
+      .backgroundColor(this.themePalette().BORDER_SOFT)
+      .margin({ top: 14, bottom: 14 })
+  }
+
+  // ───────────────────── 右侧第三抽屉：DeviceHubPanel ─────────────────────
+
+  @Builder
+  device_hub_panel() {
+    Column() {
+      // Row 0: Hub 标题 + HeaderRefresh / HeaderMore / CloseHubButton
+      Row() {
+        Text(t_key('DeviceHubPanelTitle'))
+          .fontSize(14).fontWeight(600).fontColor(this.themePalette().TEXT).layoutWeight(1).maxLines(1)
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'ArrowClockwise20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        }
+        .width(32).height(32).borderRadius(8).margin({ right: 4 }).hoverEffect(HoverEffect.Highlight)
+        .onClick((): void => { this.refresh(); })
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'MoreHorizontal20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        }
+        .width(32).height(32).borderRadius(8).margin({ right: 4 }).hoverEffect(HoverEffect.Highlight)
+        .bindMenu([
+          { value: t_key('DeviceHubPanelInstallApp'), action: (): void => { this.send_files_to_device_flow(); } },
+          { value: t_key('DeviceHubPanelInstallProfile'), action: (): void => { this.missing_backend(t_key('DeviceHubPanelInstallProfile')); } },
+          { value: t_key('DeviceHubExportCrashes'), action: (): void => { this.missing_backend(t_key('DeviceHubExportCrashes')); } },
+          { value: t_key('DeviceHubRefresh'), action: (): void => { this.refresh(); } },
+        ])
+
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Dismiss20', iconSize: 16, iconColor: this.themePalette().TEXT })
+        }
+        .width(32).height(32).borderRadius(8).hoverEffect(HoverEffect.Highlight)
+        .onClick((): void => { this.showDeviceHubPanel = false; })
+      }
+      .width('100%')
+
+      // Row 1: DeviceSummary
+      Column() {
+        Text(this.has_device() ? (t_key('DeviceHubPanelConnected') + ' · ' + this.current_device_label()) : t_key('DeviceHubPanelNoDevice'))
+          .fontSize(12).fontColor(this.themePalette().TEXT).width('100%')
+        Text(t_key('DeviceHubPanelFollowsSelection'))
+          .fontSize(11).fontColor(this.themePalette().MUTED_TEXT).width('100%').margin({ top: 2 })
+      }
+      .width('100%').alignItems(HorizontalAlign.Start).margin({ top: 8, bottom: 8 })
+
+      // Row 2: PageTabs（6 等宽）
+      Row() {
+        this.hub_tab(t_key('DeviceHubPanelInfoTab'), 0)
+        this.hub_tab(t_key('DeviceHubApplications'), 1)
+        this.hub_tab(t_key('DeviceHubProfiles'), 2)
+        this.hub_tab(t_key('DeviceHubPanelFilesTab'), 3)
+        this.hub_tab(t_key('DeviceHubPanelLogsTab'), 4)
+        this.hub_tab(t_key('DeviceHubPanelControlsTab'), 5)
+      }
+      .width('100%').margin({ bottom: 10 })
+
+      // Row 3: 内容区（未连接设备显示 ConnectionPrompt，已连接显示 6 页之一）
+      if (!this.has_device()) {
+        Scroll() {
+          this.hub_connection_prompt()
+        }
+        .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+      } else {
+        Scroll() {
+          Column() {
+            if (this.deviceHubTab === 0) {
+              this.hub_info_page()
+            } else if (this.deviceHubTab === 1) {
+              this.hub_apps_page()
+            } else if (this.deviceHubTab === 2) {
+              this.hub_profiles_page()
+            } else if (this.deviceHubTab === 3) {
+              this.hub_files_toolbar()
+              this.hub_files_page()
+            } else if (this.deviceHubTab === 4) {
+              this.hub_logs_page()
+            } else {
+              this.hub_controls_page()
+            }
+          }
+          .width('100%')
+        }
+        .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
+      }
+
+      // Row 4: 底部 StatusText
+      Text(this.hub_status_text())
+        .fontSize(11).fontColor(this.themePalette().MUTED_TEXT).width('100%')
+        .margin({ top: 8 }).maxLines(2)
+    }
+    .width(316)
+    .height('100%')
+    .padding(16)
+    .backgroundColor(this.themePalette().CONTROL_FILL)
+    .borderRadius(16)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+  }
+
+  @Builder
+  hub_tab(label: string, idx: number) {
+    Column() {
+      Text(label)
+        .fontSize(11)
+        .fontWeight(this.deviceHubTab === idx ? 600 : FontWeight.Normal)
+        .fontColor(this.deviceHubTab === idx ? this.themePalette().TEXT : this.themePalette().MUTED_TEXT)
+        .textAlign(TextAlign.Center).maxLines(1)
+      Divider()
+        .color(this.deviceHubTab === idx ? this.themePalette().ACCENT : Color.Transparent)
+        .strokeWidth(2).width('60%')
+    }
+    .height(40)
+    .justifyContent(FlexAlign.SpaceBetween)
+    .padding({ top: 6 })
+    .layoutWeight(1)
+    .onClick((): void => { this.deviceHubTab = idx; })
+  }
+
+  @Builder
+  hub_connection_prompt() {
+    Column() {
+      Row() {
+        FluentSymbol({ iconName: 'PhoneDesktop24', iconSize: 20, iconColor: this.themePalette().MUTED_TEXT })
+        Text(this.selectedUdid.length > 0 ? t_key('DeviceHubPanelOffline') : t_key('DeviceHubPanelNoDevice'))
+          .fontSize(13).fontWeight(600).fontColor(this.themePalette().TEXT).margin({ left: 8 }).layoutWeight(1)
+      }.width('100%').margin({ bottom: 8 })
+      Text(t_key('DeviceHubPanelChooseFromSidebar'))
+        .fontSize(12).fontColor(this.themePalette().MUTED_TEXT).width('100%')
+      Button(t_key('DeviceHubPrepare'))
+        .fontSize(12).fontColor(this.themePalette().TEXT)
+        .backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+        .borderRadius(12).margin({ top: 10 }).width('100%')
+        .onClick((): void => { this.refresh(); })
+    }
+    .width('100%').padding(12).borderRadius(12)
+    .backgroundColor(this.themePalette().PREVIEW_PANEL_ALT)
+    .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+  }
+
+  @Builder
+  hub_kv(key: string, val: string) {
+    Row() {
+      Text(key).fontSize(12).fontColor(this.themePalette().MUTED_TEXT).layoutWeight(1)
+      Text(val).fontSize(12).fontColor(this.themePalette().TEXT).textAlign(TextAlign.End).maxLines(1).layoutWeight(2)
+    }
+    .width('100%').padding({ top: 5, bottom: 5 })
+    .border({ width: { bottom: 1 }, color: this.themePalette().CONTROL_DIVIDER })
+  }
+
+  @Builder
+  hub_info_page() {
+    Column() {
+      this.sec_title(t_key('DeviceHubPanelDeviceDetails'))
+      Text(t_key('DeviceHubScreenState')).fontSize(12).fontColor(this.themePalette().MUTED_TEXT).width('100%').margin({ bottom: 4 })
+      Text(this.is_streaming() || this.airplay_mirroring() ? t_key('DeviceHubPanelMediaRunning') : t_key('DeviceHubPanelMediaStopped'))
+        .fontSize(12).fontColor(this.themePalette().TEXT).width('100%').margin({ bottom: 8 })
+
+      Column() {
+        this.hub_kv(t_key('DeviceHubPanelField_DeviceName'), this.current_device_label())
+        this.hub_kv(t_key('DeviceHubPanelField_ProductType'), this.selectedModel.length > 0 ? this.selectedModel : '—')
+        this.hub_kv(t_key('DeviceHubPanelField_ProductVersion'), this.selectedOs.length > 0 ? this.selectedOs : '—')
+        this.hub_kv(t_key('DeviceHubPanelField_UniqueDeviceID'), this.selectedUdid)
+      }
+      .width('100%').padding(8).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+      this.opt_line(t_key('DeviceHubPanelInfoHint'))
+
+      this.section_divider()
+      this.sec_title(t_key('DeviceHubPanelDiagnostics'))
+      Row() {
+        Button(t_key('DeviceHubCapabilities'))
+          .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12).height(34)
+          .layoutWeight(1).margin({ right: 4 })
+          .onClick((): void => { this.do_action('hub_capabilities'); })
+        Button(t_key('DeviceHubTunnel'))
+          .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12).height(34)
+          .layoutWeight(1).margin({ left: 4 })
+          .onClick((): void => { this.do_action('hub_tunnel'); })
+      }.width('100%')
+      this.hub_kv(t_key('DeviceHubPanelBattery'), '—')
+      this.hub_kv('UDID', this.selectedUdid.length > 12 ? this.selectedUdid.substring(0, 12) + '…' : this.selectedUdid)
+    }
+    .width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  hub_apps_page() {
+    Column() {
+      Stack({ alignContent: Alignment.Start }) {
+        TextInput({ text: this.appSearchText, placeholder: t_key('DeviceHubPanelSearchApps') })
+          .fontSize(12).fontColor(this.themePalette().TEXT)
+          .backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+          .borderRadius(8).height(36)
+          .onChange((v: string): void => { this.appSearchText = v; })
+      }
+      .width('100%')
+
+      Row() {
+        MaterialSelect({
+          options: [
+            { value: t_key('DeviceHubAllApps') },
+            { value: t_key('DeviceHubUserApps') },
+            { value: t_key('DeviceHubSystemApps') },
+            { value: t_key('DeviceHubDeveloperApps') },
+            { value: t_key('DeviceHubClipApps') },
+            { value: t_key('DeviceHubProcesses') },
+          ],
+          selectedIndex: this.appFilterIndex,
+          onSelect: (index: number): void => { this.appFilterIndex = index; },
+        }).layoutWeight(1)
+      }
+      .width('100%').margin({ top: 8 })
+      this.check_row(t_key('DeviceHubPanelHiddenApps'), this.appIncludeHidden, true, 'appIncludeHidden')
+
+      Column() {
+        Text(t_key('DeviceHubPanelNoResults')).fontSize(13).fontColor(this.themePalette().TEXT).textAlign(TextAlign.Center)
+        Text(t_key('DeviceHubPanelSearchEmptyHint')).fontSize(12).fontColor(this.themePalette().MUTED_TEXT)
+          .textAlign(TextAlign.Center).margin({ top: 6 })
+        Button(t_key('DeviceHubPanelResetFilters'))
+          .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12)
+          .margin({ top: 10 })
+          .onClick((): void => { this.appSearchText = ''; this.appFilterIndex = 0; this.appIncludeHidden = false; })
+        Button(t_key('DeviceHubPanelInstallApp'))
+          .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12)
+          .margin({ top: 8 })
+          .onClick((): void => { this.send_files_to_device_flow(); })
+      }
+      .width('100%').padding(12).margin({ top: 8 }).borderRadius(12)
+      .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      Text(t_key('DeviceHubPanelAppCount').replace('{0}', '0').replace('{1}', '0'))
+        .fontSize(11).fontColor(this.themePalette().MUTED_TEXT).margin({ top: 8 })
+    }
+    .width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  hub_profiles_page() {
+    Column() {
+      Text(t_key('DeviceHubPanelNoProfiles')).fontSize(13).fontColor(this.themePalette().TEXT).textAlign(TextAlign.Center)
+      Text(t_key('DeviceHubPanelProfilesEmptyHint')).fontSize(12).fontColor(this.themePalette().MUTED_TEXT)
+        .textAlign(TextAlign.Center).margin({ top: 6 })
+      Button(t_key('DeviceHubPanelInstallProfile'))
+        .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12)
+        .margin({ top: 10 })
+        .onClick((): void => { this.missing_backend(t_key('DeviceHubPanelInstallProfile')); })
+    }
+    .width('100%').padding(12).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+  }
+
+  @Builder
+  hub_files_toolbar() {
+    Column() {
+      Row() {
+        Button(t_key('DeviceHubPanelImportFiles'))
+          .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12).height(34)
+          .layoutWeight(1).margin({ right: 4 })
+          .onClick((): void => { this.send_files_to_device_flow(); })
+        MaterialSelect({
+          options: [
+            { value: t_key('DeviceHubPanelMediaFiles') },
+            { value: t_key('DeviceHubPanelCrashFiles') },
+          ],
+          selectedIndex: this.hubFileRoot,
+          onSelect: (index: number): void => { this.hubFileRoot = index; this.hubFilePath = '/'; },
+        }).layoutWeight(1)
+      }.width('100%')
+
+      Row() {
+        Button('↑')
+          .fontSize(14).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(8).width(32).height(32)
+          .onClick((): void => { this.hubFilePath = '/'; })
+        TextInput({ text: this.hubFilePath })
+          .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .borderRadius(8).height(32).layoutWeight(1).margin({ left: 6, right: 6 })
+          .onChange((v: string): void => { this.hubFilePath = v; })
+        Button(t_key('DeviceHubBrowse'))
+          .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(8).height(32)
+          .onClick((): void => { this.launch_subwindow((ctx: common.Context): void => { open_file_manager(ctx); }); })
+      }.width('100%').margin({ top: 8, bottom: 8 })
+    }.width('100%')
+  }
+
+  @Builder
+  hub_files_page() {
+    Column() {
+      Column() {
+        Text(t_key('DeviceHubPanelEmptyFolder')).fontSize(13).fontColor(this.themePalette().TEXT).textAlign(TextAlign.Center)
+        Text(t_key('DeviceHubPanelFilesEmptyHint')).fontSize(12).fontColor(this.themePalette().MUTED_TEXT)
+          .textAlign(TextAlign.Center).margin({ top: 6 })
+      }
+      .width('100%').padding(12).borderRadius(12).border({ width: 1, color: this.themePalette().BORDER_SOFT })
+
+      Button(t_key('DeviceHubPanelLoadMore'))
+        .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12)
+        .margin({ top: 8 })
+        .onClick((): void => { this.launch_subwindow((ctx: common.Context): void => { open_file_manager(ctx); }); })
+    }.width('100%')
+  }
+
+  @Builder
+  hub_logs_page() {
+    Column() {
+      Row() {
+        Button(t_key('DeviceHubStartLog'))
+          .fontSize(11).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12).height(32)
+          .layoutWeight(1).margin({ right: 4 })
+          .onClick((): void => { this.missing_backend(t_key('DeviceHubStartLog')); })
+        Button(t_key('DeviceHubStopLog'))
+          .fontSize(11).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+          .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(12).height(32)
+          .layoutWeight(1).margin({ right: 4 })
+          .onClick((): void => { this.missing_backend(t_key('DeviceHubStopLog')); })
+        Stack({ alignContent: Alignment.Center }) {
+          FluentSymbol({ iconName: 'Save20', iconSize: 15, iconColor: this.themePalette().TEXT })
+        }
+        .width(32).height(32).borderRadius(8).backgroundColor(this.themePalette().CONTROL_FILL)
+        .onClick((): void => { this.missing_backend(t_key('DeviceHubSaveLog')); })
+      }.width('100%')
+      this.check_row(t_key('DeviceHubPanelFollowLogs'), this.logFollowEnabled, true, 'logFollowEnabled')
+      TextInput({ text: this.logSearchText, placeholder: t_key('DeviceHubPanelFilterLogs') })
+        .fontSize(12).fontColor(this.themePalette().TEXT).backgroundColor(this.themePalette().CONTROL_FILL)
+        .border({ width: 1, color: this.themePalette().BORDER_SOFT }).borderRadius(8).height(34)
+        .margin({ top: 4, bottom: 8 })
+        .onChange((v: string): void => { this.logSearchText = v; })
+
+      Column() {
+        Text(t_key('DeviceHubPanelLogsIdle')).fontSize(13).fontColor(this.themePalette().TEXT).textAlign(TextAlign.Center)
+        Text(t_key('DeviceHubPanelLogHint')).fontSize(12).fontColor(this.themePalette().MUTED_TEXT)
+          .textAlign(TextAlign.Center).margin({ top: 6 })
+      }
+      .width('100%').height(180).justifyContent(FlexAlign.Center).padding(12).borderRadius(12)
+      .backgroundColor(this.themePalette().PREVIEW_PANEL_ALT)
+      .border({ width: 1, color: this.themePalette().BORDER_SOFT })
+    }.width('100%')
+  }
+
+  @Builder
+  hub_controls_page() {
+    Column() {
+      Text(t_key('DeviceHubPanelControlsHint')).fontSize(12).fontColor(this.themePalette().MUTED_TEXT).margin({ bottom: 8 })
+
+      this.sec_title(t_key('DeviceHubPanelPower'))
+      Column() {
+        this.btn_row(t_key('DeviceHubSleep'), 'hub_sleep')
+        this.btn_row(t_key('DeviceHubRestart'), 'hub_restart')
+        this.btn_row(t_key('DeviceHubShutdown'), 'hub_shutdown')
+      }.width('100%')
+
+      this.section_divider()
+      this.sec_title(t_key('DeviceHubPanelPhoneButtons'))
+      Column() {
+        this.btn_row(t_key('DeviceHubHome'), 'hub_home')
+        this.btn_row(t_key('DeviceHubVolumeUp'), 'hub_vol_up')
+        this.btn_row(t_key('DeviceHubVolumeDown'), 'hub_vol_down')
+      }.width('100%')
+
+      this.section_divider()
+      this.sec_title(t_key('DeviceHubPhoneSettings'))
+      Column() {
+        this.btn_row(t_key('DeviceHubReadSettings'), 'hub_read_settings')
+      }.width('100%')
+    }.width('100%')
+  }
+
+  // ── 辅助普通方法（build / @Builder 内不声明局部变量）──
+
+  private safe_label(list: string[], idx: number): string {
+    if (list.length === 0) return '';
+    const i: number = Math.max(0, Math.min(idx, list.length - 1));
+    return list[i];
+  }
+
+  private make_menu(labels: string[], selected: number, onPick: (index: number) => void): HubMenuActionItem[] {
+    return labels.map((label: string, idx: number): HubMenuActionItem => {
+      const item: HubMenuActionItem = {
+        value: (idx === selected ? '✓ ' : '') + label,
+        action: (): void => { onPick(idx); }
+      };
+      return item;
+    });
+  }
+
+  private language_labels(): string[] {
+    return language_options().map((o: SelectOption): string => String(o.value));
+  }
+
+  private theme_labels(): string[] {
+    return theme_options().map((o: SelectOption): string => String(o.value));
+  }
+
+  private app_mode_labels(): string[] {
+    return this.application_mode_options().map((o: SelectOption): string => String(o.value));
+  }
+
+  private bluetooth_direction_options(): SelectOption[] {
+    return [
+      { value: t_key('BluetoothMouseDirectionUp') },
+      { value: t_key('BluetoothMouseDirectionRight') },
+      { value: t_key('BluetoothMouseDirectionDown') },
+      { value: t_key('BluetoothMouseDirectionLeft') },
+    ];
+  }
+
+  private frame_color_options(): SelectOption[] {
+    const keys: string[] = [
+      'DeviceFrameColorAuto', 'DeviceFrameColor_black', 'DeviceFrameColor_white',
+      'DeviceFrameColor_gold', 'DeviceFrameColor_silver', 'DeviceFrameColor_black-titanium',
+      'DeviceFrameColor_white-titanium', 'DeviceFrameColor_natural-titanium',
+    ];
+    return keys.map((k: string): SelectOption => ({ value: t_key(k) }));
+  }
+
+  private bluetoothPointerHint(): string {
+    if (this.bluetoothPointerMode === 1) return t_key('BluetoothModeVisualHint');
+    if (this.bluetoothPointerMode === 2) return t_key('BluetoothModeAbsoluteHint');
+    return t_key('BluetoothModeHiddenHint');
+  }
+
+  private app_mode_visibility_hint(): string {
+    if (this.appModeTray || this.appMode === 2) return t_key('ApplicationModeTrayVisibilityHint');
+    if (this.appMode === 0) return t_key('ApplicationModeLightweightVisibilityHint');
+    return '';
+  }
+
+  private hub_status_text(): string {
+    if (!this.has_device()) return t_key('DeviceHubPanelReconnectHint');
+    return t_key('DeviceHubPanelRecoveryShort');
+  }
+
+  private set_flag(tag: string, val: boolean): void {
+    if (tag === 'frameInterpolation') {
+      if (val) {
+        this.frameInterpolationEnabled = false;
+        this.missing_backend(t_key('FrameInterpolationLabel'));
+      } else {
+        this.frameInterpolationEnabled = false;
+      }
+      return;
+    }
+    if (tag === 'bluetoothObs') {
+      if (val) {
+        this.bluetoothObsEnabled = false;
+        this.missing_backend(t_key('BluetoothObsEnable'));
+      } else {
+        this.bluetoothObsEnabled = false;
+      }
+      return;
+    }
+    if (tag === 'usbAutoMirroring') {
+      this.usbAutoMirroring = val;
+      this.save_ui_pref('usbAutoMirroring', val);
+      if (val) this.missing_backend(t_key('UsbAutoMirroringTitle'));
+      return;
+    }
+    if (tag === 'usbAutoPreview') {
+      this.usbAutoPreview = val;
+      this.save_ui_pref('usbAutoPreview', val);
+      return;
+    }
+    if (tag === 'usbAutoVirtualCamera') {
+      if (val) {
+        this.usbAutoVirtualCamera = false;
+        this.missing_backend(t_key('UsbAutoVirtualCameraTitle'));
+      } else {
+        this.usbAutoVirtualCamera = false;
+      }
+      return;
+    }
+    if (tag === 'wirelessAutoStart') {
+      this.wirelessAutoStart = val;
+      this.save_ui_pref('wirelessAutoStart', val);
+      if (!val && this.airplay_running()) this.apply_wireless();
+      else if (val && !this.airplay_running()) this.apply_wireless();
+      return;
+    }
+    if (tag === 'audioRoute0' || tag === 'audioRoute1') {
+      this.projectionAudioRoute = tag === 'audioRoute0' ? 0 : 1;
+      this.audioEnabled = tag === 'audioRoute0';
+      const res: number = setAudioEnabled(this.audioEnabled);
+      if (res !== 0) this.settingsStatus = t_key('AudioStateUpdateFailed');
+      return;
+    }
+    if (tag === 'hideInterfaceDescriptions') {
+      this.hideInterfaceDescriptions = val;
+      this.save_ui_pref('hideInterfaceDescriptions', val);
+      return;
+    }
+    if (tag === 'hidePreviewToolbar') {
+      this.hidePreviewToolbar = val;
+      this.save_ui_pref('hidePreviewToolbar', val);
+      return;
+    }
+    if (tag === 'hidePreviewStatusBar') {
+      this.hidePreviewStatusBar = val;
+      this.save_ui_pref('hidePreviewStatusBar', val);
+      return;
+    }
+    if (tag === 'clipboardAutoSync' || tag === 'clipboardImageCopy') {
+      if (val) this.missing_backend(t_key('ClipboardGroup'));
+      if (tag === 'clipboardAutoSync') this.clipboardAutoSync = false; else this.clipboardImageCopy = false;
+      return;
+    }
+    if (tag === 'projectionLipSync') {
+      this.projectionLipSync = val;
+      this.save_ui_pref('projectionLipSync', val);
+      return;
+    }
+    if (tag === 'previewFrameButtons') {
+      this.previewFrameButtons = val;
+      this.save_ui_pref('previewFrameButtons', val);
+      return;
+    }
+    if (tag === 'previewBackgroundInput') {
+      this.previewBackgroundInput = val;
+      this.save_ui_pref('previewBackgroundInput', val);
+      return;
+    }
+    if (tag === 'mouseReverseH') { this.mouseReverseH = val; return; }
+    if (tag === 'mouseReverseV') { this.mouseReverseV = val; return; }
+    if (tag === 'wheelZoom') {
+      this.wheelZoomEnabled = val;
+      this.save_ui_pref('wheelZoomEnabled', val);
+      return;
+    }
+    if (tag === 'mainPreviewRoundedCorners') {
+      this.mainPreviewRoundedCorners = val;
+      this.save_ui_pref('mainPreviewRoundedCorners', val);
+      return;
+    }
+    if (tag === 'mainPreviewPhoneFrame') {
+      this.mainPreviewPhoneFrame = val;
+      this.save_ui_pref('mainPreviewPhoneFrame', val);
+      return;
+    }
+    if (tag === 'appIncludeHidden') { this.appIncludeHidden = val; return; }
+    if (tag === 'logFollowEnabled') { this.logFollowEnabled = val; return; }
+  }
+
+  private on_pref_pick(tag: string, idx: number): void {
+    if (tag === 'language') {
+      const dispIdx: number = Math.max(0, Math.min(idx, LANGUAGE_UI_ORDER.length - 1));
+      const realIndex: number = LANGUAGE_UI_ORDER[dispIdx];
+      this.languageIndex = realIndex;
+      set_language(realIndex);
+              this.refresh_segment_tab_options();
+      setTimeout((): void => { save_language_preference(realIndex); }, 0);
+      return;
+    }
+    if (tag === 'theme') {
+      this.themeIndex = idx;
+      AppStorage.setOrCreate(THEME_PREF_KEY, idx);
+      recomputeThemeScheme();
+      this.sync_system_color_mode();
+      save_theme_preference(idx);
+      return;
+    }
+    if (tag === 'appMode') {
+      if (idx === 2) {
+        this.appModeTray = true;
+        this.open_tray_panel_now();
+      } else {
+        this.appModeTray = false;
+        this.appMode = idx;
+      }
+    }
+  }
+
+  private do_action(tag: string): void {
+    if (tag === 'protocol_info') {
+      this.launch_subwindow((ctx: common.Context): void => { open_projection_protocol_info(ctx); });
+    } else if (tag === 'control_input_info') {
+      this.launch_subwindow((ctx: common.Context): void => { open_control_input_mode_info(ctx, 0, 'ControlInputAutoHint'); });
+    } else if (tag === 'control_reconnect') {
+      if (this.has_device() && (this.is_streaming() || this.airplay_mirroring())) {
+        this.show_reverse_control_status_now();
+      } else {
+        this.missing_backend(t_key('ControlInputReconnect'));
+      }
+    } else if (tag === 'flow_open') {
+      const ctx: common.Context | null = this.appContext;
+      if (ctx !== null) open_ocr_workflow(ctx);
+    } else if (tag === 'shortcut_settings') {
+      this.launch_subwindow((ctx: common.Context): void => { open_shortcut_settings(ctx); });
+    } else if (tag === 'keyboard_mapping') {
+      this.launch_subwindow((ctx: common.Context): void => { open_keyboard_mapping(ctx); });
+    } else if (tag === 'toggle_native_keyboard') {
+      this.missing_backend(t_key('NativeKeyboardDescription'));
+    } else if (tag === 'clipboard_push' || tag === 'clipboard_pull') {
+      this.missing_backend(t_key('ClipboardGroup'));
+    } else if (tag === 'apply_mouse_direction') {
+      this.settingsStatus = t_key('SettingsApplyMouseDirection');
+      this.missing_backend(t_key('SettingsMouseDirection'));
+    } else if (tag === 'apply_bt_sensitivity') {
+      ReverseControlInput.shared().setSensitivity(this.bluetoothSensitivity);
+    } else if (tag === 'advanced_settings') {
+      this.launch_subwindow((ctx: common.Context): void => { open_advanced_settings(ctx, { width: 1280, height: 720, previewOnly: false }); });
+    } else if (tag === 'open_transfer_window') {
+      this.launch_subwindow((ctx: common.Context): void => { open_transfer_window(ctx); });
+    } else if (tag === 'ipa_profiles') {
+      const ctx: common.Context | null = this.appContext;
+      if (ctx !== null) open_ipa_signing_profiles(ctx, this.selectedUdid);
+    } else if (tag === 'setup_reopen') {
+      this.launch_subwindow((ctx: common.Context): void => { open_first_run(ctx); });
+    } else if (tag === 'about_open') {
+      this.launch_subwindow((ctx: common.Context): void => { open_about(ctx, 0); });
+    } else if (tag === 'layout_save_preset') {
+      this.missing_backend(t_key('IndependentWindowLayoutSaveCurrent'));
+    } else if (tag === 'nekodrop_auto' || tag === 'nekodrop_browse') {
+      this.missing_backend(t_key('FileDropNekoDrop'));
+    } else if (tag === 'hub_sleep' || tag === 'hub_restart' || tag === 'hub_shutdown' ||
+               tag === 'hub_home' || tag === 'hub_vol_up' || tag === 'hub_vol_down' ||
+               tag === 'hub_read_settings' || tag === 'hub_tunnel') {
+      this.missing_backend(t_key('DeviceHubTitle'));
+    } else if (tag === 'hub_capabilities') {
+      this.settingsStatus = t_key('DeviceHubPanelUnsupported');
+      this.missing_backend(t_key('DeviceHubCapabilities'));
+    }
   }
 
   // ═══════════════════════════ FooterPanel ═══════════════════════════
@@ -6313,56 +8045,40 @@ struct Index {
     return this.themePalette().BACKGROUND;
   }
 
-  build() {
-    // 根容器用 Stack：主内容照旧，底部叠一层「敬请期待」浮层
-    // （未实现功能的统一反馈，见 show_coming_soon）。
+build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Row() {
-        // 悬浮侧栏的四边间隙在这里统一撑出：padding 8 = 侧栏与窗口上/左/下三边
-        // 的等距留缝（右缝由内容区自身留白承担）。Column 高度 100%、内容盒即
-        // nav_rail 的 100% 基准 —— 保证侧栏上下同步缩进，不会被挤出视口。
-        Column() {
-          this.nav_rail()
-        }
-        .height('100%')
-        .padding({ left: 8, top: 8, bottom: 8 })
+        this.nav_rail()
 
         Column() {
           this.header()
 
-          // 原版 MainContentGrid：DeviceColumn(300) | LeftGap(18) | Center(*) | RightGap | ControlColumn
           Row() {
-            // ★ 左侧面板与右侧设置面板同纪律：**收起时整列连同间隔一并撤掉**，
-            //   中间画面区自动占满。此前左列无论开合都占着 300 + 间隔，于是关掉
-            //   「投屏 / 投屏来源」后中间区左边留一条空白，而关右侧却能拉伸。
-            //   上游即如此（MainWindow.xaml.cs）：showLeftPanel = (左面板 != None)，
-            //   LeftPanelHost 关闭时 Width=0 + Visibility=Collapsed，LeftGapColumn=0。
             if (this.showDevicePanel || this.showMirroringPanel) {
               this.left_panel()
-              Column().width(COLUMN_GAP)
+              Column().width(18)
             }
 
             this.center_panel()
 
-            if (this.showControlPanel) {
-              Column().width(COLUMN_GAP)
+            if (this.showDeviceHubPanel) {
+              Column().width(18)
+              this.device_hub_panel()
+            } else if (this.showControlPanel) {
+              Column().width(18)
               this.control_panel()
             }
           }
           .width('100%')
           .layoutWeight(1)
           .alignItems(VerticalAlign.Top)
-
-          this.footer()
         }
         .layoutWeight(1)
         .height('100%')
-        .padding({ left: 18, right: 18, top: TITLE_BAR_TOP_PADDING_VP, bottom: 12 })
+        .padding({ left: 12, right: 18, top: 18, bottom: 18 })
       }
       .width('100%')
       .height('100%')
-      // ★ 纯实色背景，不挂 backgroundEffect：全窗磨砂在系统窗口动画里每帧重算，
-      //   是掉帧最大单一来源（2026-10-23 移除，见 root_background_color() 的注释）。
       .backgroundColor(this.root_background_color())
 
       if (this.comingSoonText.length > 0) {
@@ -6371,13 +8087,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    // ★ 语言切换的整树重建锚点（用户 2026-10-23 报"切语言切不全"）：key 里绑定
-    //   语言档位，切换语言 ⇒ key 变化 ⇒ 整棵子树销毁重建，页面上所有 t() 重求值
-    //   —— 静态文本（导航标签、标题、设置分组名……）也会换语言。此前全项目
-    //   没有任何组件订阅语言键，只有"恰好被心跳重渲染"的节点会换词（=部分切换）。
-    //   代价：一次性整页重建，预览 XComponent 同步重建并重走 surface attach
-    //   （画面闪一下，与独立窗口互挪同一条恢复路径）；平时 key 不变，零开销。
-    .key(`lang-${this.languageIndex}`)
+    .key('lang-' + String(this.languageIndex))
   }
 
   /**

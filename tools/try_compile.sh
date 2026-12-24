@@ -66,7 +66,21 @@ OHOS=(
     # OhosEnvironmentProbe.cpp 的重复定义问题也因此一直没被发现。
     ohos/OhosUsbDdk.cpp
     ohos/OhosUsbTransport.cpp
+    ohos/OhosUsbFdTransport.cpp
+    ohos/OhosUsbFdDevice.cpp
     ohos/OhosVideoDecoder.cpp
+    # 有线配对链路（2026-11-07 补进自检）：此前这组文件不在自检范围内，
+    # 改了也不报错 —— 而它们正是「iPhone 信任弹窗慢」这条链路的全部实现
+    # （usbmux 隧道 → lockdownd 协议 → PKI 签发 → Pair 请求）。
+    # 漏掉它们等于自检对配对链路完全失明。
+    ohos/OhosUsbMux.cpp
+    ohos/OhosPairing.cpp
+    ohos/OhosPairingPki.cpp
+    ohos/OhosPairingStore.cpp
+    ohos/OhosCoreDeviceTunnel.cpp
+    ohos/OhosHidMessage.cpp
+    ohos/OhosInputBridge.cpp
+    ohos/OhosIosAfc.cpp
 )
 EXTRA=(
     napi_bridge.cpp
@@ -93,6 +107,11 @@ COMMON_FLAGS=(
     -I"$CPP/third_party/airplayserver/lib/include"
     -I"$CPP/third_party/airplayserver/lib/lib"
     -I"$CPP/third_party/airplayserver"
+    # 真 OpenSSL 头（AFC 的 TLS 会话用），与 CMake 的
+    # target_include_directories(iPhoneMirrorCore ...) 对齐。★必须排在 compat 之后★
+    # —— compat/openssl/evp.h 的 __has_include_next 会沿 -I 顺序继续找，
+    # 找到这里的真头就转发过去，垫片自动失效。
+    -I"$CPP/third_party/openssl/include"
     # 强制预包含语言/库垫片，等价于 CMake 里的 -include。
     -include "$CPP/ohos/compat/ohos_cxx_compat.h"
 )

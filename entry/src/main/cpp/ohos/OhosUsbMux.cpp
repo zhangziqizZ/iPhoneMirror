@@ -230,7 +230,8 @@ std::vector<MuxEndpoints> find_mux_endpoints(std::uint64_t device_id,
         UsbDdkConfigDescriptor* config = nullptr;
         if (OH_Usb_GetConfigDescriptor(device_id, index, &config) != 0 ||
             config == nullptr) {
-            if (config != nullptr) OH_Usb_FreeConfigDescriptor(config);
+            // 失败时出参不可信，刻意不 free（见 OhosEnvironmentProbe.cpp
+            // try_read_config 的说明），避免野指针释放。
             if (index == 0) {
                 // index 0 失败时再试 index 1（与 OhosUsbTransport.cpp 同一口径：
                 // SDK 头文件把 configIndex 注为 bConfigurationValue，与标准的
@@ -240,11 +241,25 @@ std::vector<MuxEndpoints> find_mux_endpoints(std::uint64_t device_id,
             break;
         }
         const std::uint8_t configuration = config->configDescriptor.bConfigurationValue;
+        // ★ 三层裸指针均由 SDK 填充，只在插线后首次枚举时才走到这里；
+        //   逐层校验，否则野指针 SIGSEGV（见 OhosUsbTransport.cpp 同处注释）。
+        if (config->interface == nullptr) {
+            OH_Usb_FreeConfigDescriptor(config);
+            continue;
+        }
+        constexpr std::uint8_t kMaxInterfaces = 32;
+        const std::uint8_t interface_count =
+            config->configDescriptor.bNumInterfaces < kMaxInterfaces
+            ? config->configDescriptor.bNumInterfaces : kMaxInterfaces;
         for (std::uint8_t interface_index = 0;
-             interface_index < config->configDescriptor.bNumInterfaces;
-             ++interface_index) {
+             interface_index < interface_count; ++interface_index) {
             const UsbDdkInterface& interface = config->interface[interface_index];
-            for (std::uint8_t alt = 0; alt < interface.numAltsetting; ++alt) {
+            if (interface.altsetting == nullptr) continue;
+            constexpr std::uint8_t kMaxAltsettings = 32;
+            const std::uint8_t alt_count =
+                interface.numAltsetting < kMaxAltsettings
+                ? interface.numAltsetting : kMaxAltsettings;
+            for (std::uint8_t alt = 0; alt < alt_count; ++alt) {
                 const UsbDdkInterfaceDescriptor& descriptor =
                     interface.altsetting[alt];
                 const std::uint8_t interface_class =
@@ -264,15 +279,20 @@ std::vector<MuxEndpoints> find_mux_endpoints(std::uint64_t device_id,
                     descriptor.interfaceDescriptor.bInterfaceNumber;
                 endpoints.alternate_setting =
                     descriptor.interfaceDescriptor.bAlternateSetting;
-                for (std::uint8_t ep = 0;
-                     ep < descriptor.interfaceDescriptor.bNumEndpoints; ++ep) {
-                    const UsbEndpointDescriptor& endpoint =
-                        descriptor.endPoint[ep].endpointDescriptor;
-                    if ((endpoint.bmAttributes & 0x03U) != 0x02U) continue;
-                    if ((endpoint.bEndpointAddress & 0x80U) != 0) {
-                        endpoints.bulk_in = endpoint.bEndpointAddress;
-                    } else {
-                        endpoints.bulk_out = endpoint.bEndpointAddress;
+                if (descriptor.endPoint != nullptr) {
+                    constexpr std::uint8_t kMaxEndpoints = 16;
+                    const std::uint8_t ep_count =
+                        descriptor.interfaceDescriptor.bNumEndpoints < kMaxEndpoints
+                        ? descriptor.interfaceDescriptor.bNumEndpoints : kMaxEndpoints;
+                    for (std::uint8_t ep = 0; ep < ep_count; ++ep) {
+                        const UsbEndpointDescriptor& endpoint =
+                            descriptor.endPoint[ep].endpointDescriptor;
+                        if ((endpoint.bmAttributes & 0x03U) != 0x02U) continue;
+                        if ((endpoint.bEndpointAddress & 0x80U) != 0) {
+                            endpoints.bulk_in = endpoint.bEndpointAddress;
+                        } else {
+                            endpoints.bulk_out = endpoint.bEndpointAddress;
+                        }
                     }
                 }
                 // 一个 IN 一个 OUT 齐全才算可用。usbmuxd 的 usb.c 也是这么筛的
@@ -309,17 +329,30 @@ void describe_interfaces(std::uint64_t device_id) {
         UsbDdkConfigDescriptor* config = nullptr;
         const int code = OH_Usb_GetConfigDescriptor(device_id, index, &config);
         if (code != 0 || config == nullptr) {
-            if (config != nullptr) OH_Usb_FreeConfigDescriptor(config);
+            // 失败时出参不可信，刻意不 free（同上）。
             if (index == 0) continue;   // 与 find_mux_endpoints 同一口径
             break;
         }
         const std::uint8_t configuration =
             config->configDescriptor.bConfigurationValue;
+        // ★ 同上：SDK 填的裸指针，插线后首次才执行，逐层校验。
+        if (config->interface == nullptr) {
+            OH_Usb_FreeConfigDescriptor(config);
+            continue;
+        }
+        constexpr std::uint8_t kMaxInterfaces = 32;
+        const std::uint8_t interface_count =
+            config->configDescriptor.bNumInterfaces < kMaxInterfaces
+            ? config->configDescriptor.bNumInterfaces : kMaxInterfaces;
         for (std::uint8_t interface_index = 0;
-             interface_index < config->configDescriptor.bNumInterfaces;
-             ++interface_index) {
+             interface_index < interface_count; ++interface_index) {
             const UsbDdkInterface& interface = config->interface[interface_index];
-            for (std::uint8_t alt = 0; alt < interface.numAltsetting; ++alt) {
+            if (interface.altsetting == nullptr) continue;
+            constexpr std::uint8_t kMaxAltsettings = 32;
+            const std::uint8_t alt_count =
+                interface.numAltsetting < kMaxAltsettings
+                ? interface.numAltsetting : kMaxAltsettings;
+            for (std::uint8_t alt = 0; alt < alt_count; ++alt) {
                 const UsbDdkInterfaceDescriptor& descriptor =
                     interface.altsetting[alt];
                 const std::uint8_t in = descriptor.interfaceDescriptor.bInterfaceClass;
@@ -328,12 +361,17 @@ void describe_interfaces(std::uint64_t device_id) {
                 const std::uint8_t proto =
                     descriptor.interfaceDescriptor.bInterfaceProtocol;
                 std::string endpoints;
-                for (std::uint8_t ep = 0;
-                     ep < descriptor.interfaceDescriptor.bNumEndpoints; ++ep) {
-                    const UsbEndpointDescriptor& endpoint =
-                        descriptor.endPoint[ep].endpointDescriptor;
-                    endpoints += std::format(" [0x{:02x} attr=0x{:02x}]",
-                        endpoint.bEndpointAddress, endpoint.bmAttributes);
+                if (descriptor.endPoint != nullptr) {
+                    constexpr std::uint8_t kMaxEndpoints = 16;
+                    const std::uint8_t ep_count =
+                        descriptor.interfaceDescriptor.bNumEndpoints < kMaxEndpoints
+                        ? descriptor.interfaceDescriptor.bNumEndpoints : kMaxEndpoints;
+                    for (std::uint8_t ep = 0; ep < ep_count; ++ep) {
+                        const UsbEndpointDescriptor& endpoint =
+                            descriptor.endPoint[ep].endpointDescriptor;
+                        endpoints += std::format(" [0x{:02x} attr=0x{:02x}]",
+                            endpoint.bEndpointAddress, endpoint.bmAttributes);
+                    }
                 }
                 ohos_usb_diag::note(std::format(
                     "  配置={} 接口={} alt={} class=0x{:02x} subclass=0x{:02x} "
@@ -682,6 +720,11 @@ bool OhosUsbMux::connect_fd(int fd) {
     // 包长取 0（描述符异常）时退回 HS 常见值 512：按包长读的前提不能破。
     fd_packet_size_ = info.packet_size > 0 ? info.packet_size : 512;
     fd_serial_ = info.serial;
+    // 把 UDID 交给进程级缓存：DDK 枚举若因接口被占用而读不到序列号，
+    // QtUsbContext::enumerate() 会用它兜底，否则设备进不了列表。
+    if (!info.serial.empty()) {
+        iPhoneMirror::ohos_known_device::set_udid(info.serial);
+    }
     deviceId_ = 0;   // fd 通道没有 DDK deviceId
 
     // ④½ 清端点 halt 并复位主机侧 DATA toggle。

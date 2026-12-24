@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import common from '@ohos.app.ability.common';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -43,8 +45,8 @@ export class WindowVisibilityController {
         hilog.info(0x0000, TAG, '主窗口已收起到托盘/任务栏');
       }).catch((error: BusinessError): void => {
         hilog.warn(0x0000, TAG, 'minimize 失败：%{public}s', error.message);
+        this.visible = true;
       });
-      this.visible = false;
       return true;
     } catch (error) {
       const failure = error as BusinessError;
@@ -60,10 +62,16 @@ export class WindowVisibilityController {
       return false;
     }
     try {
-      this.mainWindow.show();
-      this.visible = true;
-      this.retryCount = 0;
-      hilog.info(0x0000, TAG, '主窗口已从托盘恢复显示');
+      this.mainWindow.show().then((): void => {
+        this.visible = true;
+        this.retryCount = 0;
+        hilog.info(0x0000, TAG, '主窗口已从托盘恢复显示');
+      }).catch((error: BusinessError): void => {
+        hilog.warn(0x0000, TAG, '恢复主窗口失败（第 %{public}d 次）：%{public}s',
+          this.retryCount + 1, error.message);
+        this.visible = false;
+        this.scheduleRetry();
+      });
       return true;
     } catch (error) {
       const failure = error as BusinessError;
@@ -100,9 +108,12 @@ export class WindowVisibilityController {
       this.context.startAbility({
         bundleName: this.context.abilityInfo.bundleName,
         abilityName: this.context.abilityInfo.name,
+      }).then((): void => {
+        this.visible = true;
+        hilog.info(0x0000, TAG, '通过 startAbility 恢复主窗口');
+      }).catch((error: BusinessError): void => {
+        hilog.warn(0x0000, TAG, 'startAbility 降级失败：%{public}s', error.message);
       });
-      this.visible = true;
-      hilog.info(0x0000, TAG, '通过 startAbility 恢复主窗口');
     } catch (error) {
       const failure = error as BusinessError;
       hilog.warn(0x0000, TAG, 'startAbility 降级失败：%{public}s', failure.message);

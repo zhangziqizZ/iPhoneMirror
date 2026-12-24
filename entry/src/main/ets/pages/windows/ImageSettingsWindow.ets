@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // ImageSettingsWindow.ets —— 子窗口 2/20：画面调节
 //
 // 逐项对照上游 src/App/Windows/ImageSettingsWindow.xaml（129 行）
@@ -65,7 +67,7 @@ import {
 import {
   WindowServices, ImageAdjustmentValues, ImageAdjustmentResult, ImageSettingsHandle,
 } from '../../common/WindowServices';
-import { t } from '../../common/i18n';
+import { t, t_key } from '../../common/i18n';
 
 const TAG: string = 'im_image_settings';
 const DOMAIN: number = 0x0100;
@@ -120,7 +122,7 @@ export function open_image_settings(ctx: common.Context, args: ImageSettingsArgs
   const spec: SubWindowSpec = {
     name: WINDOW_NAME,
     page: PAGE_PATH,
-    title: '画面调节',              // Strings: MoreImageSettingsTitle
+    title: t_key('MoreImageSettingsTitle'),              // Strings: MoreImageSettingsTitle
     width: 560,
     height: 650,
     resizable: true,                // ResizeMode="CanResize"
@@ -590,7 +592,7 @@ struct ImageSettingsWindow {
   actions() {
     Row() {
       SecondaryButton({
-        label: '重置',
+        label: t_key('ResetImageSettings'),
         buttonWidth: 108,
         buttonHeight: BUTTON_MIN_HEIGHT,
         on_action: (): void => { this.on_reset(); },
@@ -601,7 +603,7 @@ struct ImageSettingsWindow {
       Column().layoutWeight(1);
 
       SecondaryButton({
-        label: '返回',
+        label: t_key('BackImageSettings'),
         buttonWidth: 96,
         buttonHeight: BUTTON_MIN_HEIGHT,
         on_action: (): void => { this.on_back(); },
@@ -609,7 +611,7 @@ struct ImageSettingsWindow {
 
       Row() {
         PrimaryButton({
-          label: '保存',
+          label: t_key('Save'),
           buttonWidth: 108,
           buttonHeight: BUTTON_MIN_HEIGHT,
           actionEnabled: this.editingEnabled,
@@ -626,8 +628,8 @@ struct ImageSettingsWindow {
     Column() {
       SubWindowShell({
         windowName: WINDOW_NAME,
-        title: '画面调节',
-        subtitle: '为当前设备微调本地预览画面。',
+        title: t_key('MoreImageSettingsTitle'),
+        subtitle: t_key('ImageAdjustmentsLiveHint'),
         gap: SUBWINDOW_ROW_GAP,       // 行 1 = 16
         hasNotice: true,              // 行 2 = 提示条
         noticeGap: 12,                // 行 3 = 12

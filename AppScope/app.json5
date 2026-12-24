@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.rayrensx.iphonemirror",
     "vendor": "rayrensx",
-    "versionCode": 1001001,
-    "versionName": "1.1.1",
+    "versionCode": 1008006,
+    "versionName": "1.8.6-pre3",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

@@ -327,6 +327,9 @@ struct OhosPreviewRenderer::Impl {
         context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
         if (context == EGL_NO_CONTEXT) return false;
         if (eglMakeCurrent(display, surface, surface, context) != EGL_TRUE) return false;
+        // 实时投屏不设垂直同步交换间隔：帧渲染完立即提交合成器，避免交换队列
+        // 中多排一帧造成额外的一帧显示延迟（默认 interval=1 会按刷新周期排队）。
+        eglSwapInterval(display, 0);
 
         const GLuint vertex = compile(GL_VERTEX_SHADER, VertexShader);
         const GLuint fragment = compile(GL_FRAGMENT_SHADER, FragmentShader);
@@ -614,17 +617,15 @@ struct OhosPreviewRenderer::Impl {
             }
 
             if (gl_ready.load(std::memory_order_acquire)) {
-                if (!surface_request_pending && !pending_frame.has_value() &&
-                    !quit_requested) {
-                    lock.unlock();
-                    (void)ohos_bridge::wait_frame_available(std::chrono::milliseconds(100));
-                    auto frame = ohos_bridge::latest_render_frame();
-                    if (frame) draw(*frame);
-                    lock.lock();
-                    if (frame) diag_pump_frames.fetch_add(1, std::memory_order_relaxed);
-                } else {
-                    cv.wait_for(lock, std::chrono::milliseconds(kPreviewPollIntervalMs));
-                }
+                // 纯 present() 推帧驱动：USB（上游 D3D11PreviewRenderer 帧泵）与 AirPlay
+                // 均通过 present() 投递 pending_frame 并 notify_all() 本 cv。
+                // 空闲时严格阻塞在本 cv 上休眠，不再调 latest_render_frame() 拉残留旧帧重画
+                // （USB 播过后 g_latest_frame 长期非空，旧写法会每 16ms 无限重画静止帧，
+                // 把 GPU 与合成器占满，造成整个 ArkUI 界面拖动/鼠标/切页卡顿）。
+                cv.wait(lock, [&]() {
+                    return pending_frame.has_value() ||
+                           surface_request_pending || quit_requested;
+                });
             } else {
                 // 没挂上 surface 时不必轮询，否则空转 250 次/秒。
                 cv.wait(lock);

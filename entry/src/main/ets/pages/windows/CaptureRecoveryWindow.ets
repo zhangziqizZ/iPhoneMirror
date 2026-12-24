@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // CaptureRecoveryWindow.ets —— 子窗口 4/20：投屏连接超时恢复向导
 //
 // 逐项对照上游 src/App/Windows/CaptureRecoveryWindow.xaml（108 行）

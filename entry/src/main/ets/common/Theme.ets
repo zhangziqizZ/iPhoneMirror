@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // Theme.ets —— 原版深色主题的忠实搬用
 //
 // 数据源（逐条对应，值一个不改）：
@@ -173,7 +175,7 @@ export const COLUMN_GAP: number = 18;
 //   RADIUS_CARD     12   卡片 / 设备行 / 设置分区
 //   RADIUS_SURFACE  16   面板容器 / 下拉气泡 / tooltip / 窗口
 export const RADIUS_MICRO: number = 6;
-export const RADIUS_CONTROL: number = 10;
+export const RADIUS_CONTROL: number = 8;
 export const RADIUS_CARD: number = 12;
 export const RADIUS_SURFACE: number = 16;
 

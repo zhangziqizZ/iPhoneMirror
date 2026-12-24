@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // InstanceConflictWindow.ets —— 子窗口：实例冲突（iPhoneMirror 已在运行）
 //
 // 逐项对照上游 src/App/Windows/InstanceConflictWindow.xaml（109 行）
@@ -93,7 +95,7 @@ import {
   DIALOG_SURFACE, WARNING, WARNING_SURFACE, ON_ACCENT, ERROR, MUTED_TEXT, TEXT,
 } from '../../common/Theme';
 import { FluentSymbol } from '../../common/FluentIcon';
-import { t } from '../../common/i18n';
+import { t , t_key } from '../../common/i18n';
 
 const TAG: string = 'im_instance_conflict';
 const DOMAIN: number = 0x0100;
@@ -111,13 +113,13 @@ export const ARG_KEY_PREVIEW_ONLY: string = 'im.instanceConflict.previewOnly';
 export const RESULT_KEY_CONTINUE: string = 'im.instanceConflict.continueWithCurrent';
 
 /** Strings（逐键标注）。 */
-const S_TITLE = (): string => t('iPhoneMirror 已在运行');                    // InstanceConflictTitle
-const S_BODY = (): string => t('检测到另一个 iPhoneMirror 程序正在运行。请选择要保留的窗口。');// InstanceConflictBody
+const S_TITLE = (): string => t(t_key('InstanceConflictTitle'));                    // InstanceConflictTitle
+const S_BODY = (): string => t(t_key('InstanceConflictBody'));// InstanceConflictBody
 const S_HINT = (): string => t('关闭其他窗口后，当前窗口会继续启动；关闭当前窗口不会影响已经运行的投屏。');          // InstanceConflictHint
 const S_CLOSE_OTHER = (): string => t('关闭其他窗口');// CloseOtherInstances
 const S_CLOSE_CURRENT = (): string => t('关闭当前窗口');// CloseCurrentInstance
 /** CloseOtherInstancesFailedFormat：{0} = 剩余实例数。 */
-const S_CLOSE_OTHER_FAILED = (): string => t('仍有 %d 个 iPhoneMirror 实例未能关闭。');
+const S_CLOSE_OTHER_FAILED = (): string => t(t('仍有 %d 个 Mirract 实例未能关闭。'));
 /** 平台替换 1/2：把原因说清楚，不做假动效。 */
 const S_CLOSE_OTHER_REASON: string =
   '鸿蒙不允许应用枚举或结束其它应用进程（原版依赖 Process.GetProcessesByName / Process.Kill ' +
