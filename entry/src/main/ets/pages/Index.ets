@@ -1555,7 +1555,7 @@ struct Index {
     // **不要**再回写 —— 回写会用本地默认值把已保存的偏好覆盖掉。
     recomputeThemeScheme();
     this.appContext = getContext(this);
-    this.load_v186_prefs();
+    this.load_v186_prefs_sync();
     this.refresh_segment_tab_options();
     this.load_app_version_label();
     // mDNS 广播需要 UIAbilityContext（@ohos.net.mdns 的 addLocalService 要它）。
@@ -3080,17 +3080,35 @@ struct Index {
     return this.uiPrefs;
   }
 
-  private save_ui_pref(key: string, val: preferences.ValueType): void {
-    this.ensure_ui_prefs().then((p: preferences.Preferences | null): void => {
-      if (p !== null) {
-        p.putSync(key, val);
-        p.flush();
-      }
-    });
+  private uiPrefsLoaded: boolean = false;
+
+  /** 同步获取 UI 偏好实例：避免异步 Promise 返回前用户已改动设置，随后被旧值回写覆盖。 */
+  private get_ui_prefs_sync(): preferences.Preferences | null {
+    if (this.uiPrefs !== null) return this.uiPrefs;
+    const ctx: common.Context = this.appContext !== null ? this.appContext : getContext(this);
+    try {
+      this.uiPrefs = preferences.getPreferencesSync(ctx, { name: 'mirract_ui_prefs' });
+    } catch (e) {
+      this.uiPrefs = null;
+    }
+    return this.uiPrefs;
   }
 
-  private async load_v186_prefs(): Promise<void> {
-    const p: preferences.Preferences | null = await this.ensure_ui_prefs();
+  private save_ui_pref(key: string, val: preferences.ValueType): void {
+    const p: preferences.Preferences | null = this.get_ui_prefs_sync();
+    if (p !== null) {
+      try {
+        p.putSync(key, val);
+        p.flushSync();
+      } catch (writeErr) {
+      }
+    }
+  }
+
+  private load_v186_prefs_sync(): void {
+    if (this.uiPrefsLoaded) return;
+    this.uiPrefsLoaded = true;
+    const p: preferences.Preferences | null = this.get_ui_prefs_sync();
     if (p === null) return;
     try {
       const cat: string = p.getSync('settingsCategory', 'projection') as string;
@@ -3121,6 +3139,10 @@ struct Index {
       this.hidePreviewToolbar = p.getSync('hidePreviewToolbar', false) as boolean;
       this.hidePreviewStatusBar = p.getSync('hidePreviewStatusBar', false) as boolean;
       this.hideInterfaceDescriptions = p.getSync('hideInterfaceDescriptions', false) as boolean;
+      this.mouseReverseH = p.getSync('mouseReverseH', false) as boolean;
+      this.mouseReverseV = p.getSync('mouseReverseV', false) as boolean;
+      this.appIncludeHidden = p.getSync('appIncludeHidden', false) as boolean;
+      this.logFollowEnabled = p.getSync('logFollowEnabled', false) as boolean;
     } catch (e) {
       // 偏好损坏时保持上游默认项
     }
@@ -4089,14 +4111,13 @@ on_nav(key: string): void {
         }
         .alignItems(VerticalAlign.Center)
 
-        if (!this.hideInterfaceDescriptions) {
-          Text(t_key('AppSubtitleConnectivity'))
-            .fontSize(12)
-            .fontColor(this.themePalette().MUTED_TEXT)
-            .margin({ top: 4 })
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
+        Text('HarmonyPC USB 低延迟与 AirPlay 无线投屏')
+          .fontSize(12)
+          .fontColor(this.themePalette().MUTED_TEXT)
+          .margin({ top: 4 })
+          .width('100%')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
@@ -6681,19 +6702,18 @@ on_nav(key: string): void {
         .selectedColor(this.themePalette().ACCENT)
         .width(20)
         .height(20)
-        .enabled(enabled)
-        .onChange((val: boolean): void => { this.set_flag(tag, val); })
+        .hitTestBehavior(HitTestMode.None)
       Text(label)
         .fontSize(13)
         .fontColor(enabled ? this.themePalette().TEXT : this.themePalette().MUTED_TEXT)
         .margin({ left: 8 })
         .layoutWeight(1)
-        .onClick((): void => {
-          if (enabled) this.set_flag(tag, !checked);
-        })
     }
     .width('100%')
     .padding({ top: 6, bottom: 6 })
+    .onClick((): void => {
+      if (enabled) this.set_flag(tag, !checked);
+    })
   }
 
   @Builder
@@ -7231,8 +7251,8 @@ on_nav(key: string): void {
     Column() {
       this.sec_title(t_key('AppPreferencesTitle'))
       Column() {
-        this.pref_row(t_key('LanguageToolTip'), this.safe_label(this.language_labels(), this.languageIndex),
-          this.language_labels(), this.languageIndex, 'language')
+        this.pref_row(t_key('LanguageToolTip'), this.safe_label(this.language_labels(), language_display_index(this.languageIndex)),
+          this.language_labels(), language_display_index(this.languageIndex), 'language')
         Divider().color(this.themePalette().CONTROL_DIVIDER).margin({ left: 8, right: 8 })
         this.pref_row(t_key('ThemeTitle'), this.safe_label(this.theme_labels(), this.themeIndex),
           this.theme_labels(), this.themeIndex, 'theme')
@@ -7912,8 +7932,8 @@ on_nav(key: string): void {
       this.save_ui_pref('previewBackgroundInput', val);
       return;
     }
-    if (tag === 'mouseReverseH') { this.mouseReverseH = val; return; }
-    if (tag === 'mouseReverseV') { this.mouseReverseV = val; return; }
+    if (tag === 'mouseReverseH') { this.mouseReverseH = val; this.save_ui_pref('mouseReverseH', val); return; }
+    if (tag === 'mouseReverseV') { this.mouseReverseV = val; this.save_ui_pref('mouseReverseV', val); return; }
     if (tag === 'wheelZoom') {
       this.wheelZoomEnabled = val;
       this.save_ui_pref('wheelZoomEnabled', val);
@@ -7929,8 +7949,8 @@ on_nav(key: string): void {
       this.save_ui_pref('mainPreviewPhoneFrame', val);
       return;
     }
-    if (tag === 'appIncludeHidden') { this.appIncludeHidden = val; return; }
-    if (tag === 'logFollowEnabled') { this.logFollowEnabled = val; return; }
+    if (tag === 'appIncludeHidden') { this.appIncludeHidden = val; this.save_ui_pref('appIncludeHidden', val); return; }
+    if (tag === 'logFollowEnabled') { this.logFollowEnabled = val; this.save_ui_pref('logFollowEnabled', val); return; }
   }
 
   private on_pref_pick(tag: string, idx: number): void {
@@ -7944,11 +7964,11 @@ on_nav(key: string): void {
       return;
     }
     if (tag === 'theme') {
+      save_theme_preference(idx);
       this.themeIndex = idx;
       AppStorage.setOrCreate(THEME_PREF_KEY, idx);
       recomputeThemeScheme();
       this.sync_system_color_mode();
-      save_theme_preference(idx);
       return;
     }
     if (tag === 'appMode') {

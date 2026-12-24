@@ -203,9 +203,11 @@ export const SETTINGS_KEY_NOTIFY_STABLE: string = 'im.updateSettings.notifyStabl
 export const SETTINGS_KEY_NOTIFY_PRERELEASE: string = 'im.updateSettings.notifyPrereleaseReleases';
 
 /** 原版 GitHubReleaseClient 的三个链接（xaml.cs 里的字面量）。 */
-const GITHUB_REPO_URL: string = 'https://github.com/RayrenSX/iPhoneMirror';
-const GITHUB_RELEASES_URL: string = 'https://github.com/RayrenSX/iPhoneMirror/releases';
-const GITHUB_LICENSE_URL: string = 'https://github.com/RayrenSX/iPhoneMirror/blob/main/LICENSE';
+const GITHUB_REPO_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror';
+// 上游原项目地址（仅用于关于页新增的上游署名信息，不影响用户原有按钮与链接）
+const UPSTREAM_PROJECT_URL: string = 'https://github.com/RayrenSX/iPhoneMirror';
+const GITHUB_RELEASES_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror/releases';
+const GITHUB_LICENSE_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror/blob/main/LICENSE';
 
 /** Strings（逐键标注）。 */
 const S_TITLE = (): string => t_key('AboutTitle');                                    // AboutTitle
@@ -1059,12 +1061,12 @@ struct AboutWindow {
               Text('上游项目地址：')
                 .fontSize(12)
                 .fontColor(DARK.MUTED_TEXT);
-              Text(GITHUB_REPO_URL)
+              Text(UPSTREAM_PROJECT_URL)
                 .fontSize(12)
                 .fontColor(ACCENT)
                 .layoutWeight(1)
                 .copyOption(CopyOptions.LocalDevice)
-                .onClick((): void => { this.on_github(); });
+                .onClick((): void => { open_url(UPSTREAM_PROJECT_URL); });
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
