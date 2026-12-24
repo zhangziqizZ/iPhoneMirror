@@ -1007,7 +1007,7 @@ struct AboutWindow {
           Row() {
             AboutAppIcon();
             Column() {
-              Text('HarmonyPC')
+              Text('Mirract')
                 .fontSize(21)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(DARK.TEXT)

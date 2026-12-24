@@ -4073,7 +4073,7 @@ on_nav(key: string): void {
     Row() {
       Column() {
         Row() {
-          Text('HarmonyPC')
+          Text('Mirract')
             .fontSize(24)
             .fontWeight(600)
             .fontColor(this.themePalette().TEXT)
