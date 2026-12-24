@@ -1465,6 +1465,7 @@ struct Index {
    *   重建并重新走 attach 流程，画面闪一下属预期。
    */
   @StorageProp(LANG_INDEX_KEY) languageIndex: number = 0;
+  @State langRevision: number = 0;
   /**
    * 主题偏好（0=跟随系统 1=深色 2=浅色）。
    *
@@ -6603,31 +6604,36 @@ on_nav(key: string): void {
       .width('100%')
       .margin({ top: 4, bottom: 12 })
 
-      if (this.settingsCategory === 'projection') {
-        Scroll() {
-          this.settings_projection_page()
+      Column() {
+        if (this.settingsCategory === 'projection') {
+          Scroll() {
+            this.settings_projection_page()
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .scrollBar(BarState.Auto)
+          .align(Alignment.Top)
+        } else if (this.settingsCategory === 'control') {
+          Scroll() {
+            this.settings_control_page()
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .scrollBar(BarState.Auto)
+          .align(Alignment.Top)
+        } else {
+          Scroll() {
+            this.settings_application_page()
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .scrollBar(BarState.Auto)
+          .align(Alignment.Top)
         }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Auto)
-        .align(Alignment.Top)
-      } else if (this.settingsCategory === 'control') {
-        Scroll() {
-          this.settings_control_page()
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Auto)
-        .align(Alignment.Top)
-      } else {
-        Scroll() {
-          this.settings_application_page()
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Auto)
-        .align(Alignment.Top)
       }
+      .width('100%')
+      .layoutWeight(1)
+      .key('settings_pages_lang_' + String(this.langRevision))
 
     }
     .width(316)
@@ -7957,8 +7963,9 @@ on_nav(key: string): void {
     if (tag === 'language') {
       const dispIdx: number = Math.max(0, Math.min(idx, LANGUAGE_UI_ORDER.length - 1));
       const realIndex: number = LANGUAGE_UI_ORDER[dispIdx];
-      this.languageIndex = realIndex;
       set_language(realIndex);
+      this.languageIndex = realIndex;
+      this.langRevision = this.langRevision + 1;
               this.refresh_segment_tab_options();
       setTimeout((): void => { save_language_preference(realIndex); }, 0);
       return;
