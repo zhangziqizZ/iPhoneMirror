@@ -15,7 +15,7 @@
   <a href="docs/releases/README.md"><img src="https://img.shields.io/badge/version-1.8.6--pre3-2763CA" alt="1.8.6-pre3"></a>
   <img src="https://img.shields.io/badge/platform-HarmonyOS%20PC%20(2in1)-E64646" alt="HarmonyOS PC">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-3DA639.svg" alt="GPL-3.0-only"></a>
-  <a href="https://qm.qq.com/q/3mQLkBm7gs"><img src="https://img.shields.io/badge/QQ-1050045279-12B7F5?logo=qq&amp;logoColor=white" alt="QQ グループ 1050045279"></a>
+  <img src="https://img.shields.io/badge/QQ-1141902129-12B7F5?logo=qq&amp;logoColor=white" alt="HarmonyOS版 QQグループ 1141902129">
 </p>
 
 <p align="center">
@@ -30,9 +30,10 @@ Mirract HarmonyOS 版は、オープンソースの iPhone / iPad ミラーリ�
 
 ## コミュニティ
 
-上流コミュニティの QQ グループで利用体験の共有、質問、機能の提案ができます（HarmonyOS 移植版の不具合は本リポジトリの Issues への報告を推奨します）。
+**HarmonyOS 版 QQ グループ**に参加して、HarmonyOS PC での利用体験の共有、質問、機能の提案ができます（HarmonyOS 移植版の不具合は本リポジトリの Issues にも報告できます）。
 
-[**QQ グループ：1050045279**](https://qm.qq.com/q/3mQLkBm7gs)
+- **HarmonyOS 版 QQ グループ**：`1141902129`（QQ でグループ番号を検索して参加）
+- 上流 Windows 版コミュニティ：[QQ グループ **1050045279**](https://qm.qq.com/q/3mQLkBm7gs)（原作者 RayrenSX が管理）
 
 ## ダウンロード
 
