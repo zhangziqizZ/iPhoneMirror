@@ -1,6 +1,6 @@
 # Mirract 鸿蒙 PC 版文档索引
 
-参考上游 [RayrenSX/iPhoneMirror](https://github.com/RayrenSX/iPhoneMirror) 的 `docs/` 目录组织方式，本目录集中存放移植架构、链路实施与历史版本资料。
+返回根目录多语言说明：[English](../README.en.md) · [简体中文](../README.zh-CN.md) · [日本語](../README.ja.md)。本目录按上游 [RayrenSX/iPhoneMirror](https://github.com/RayrenSX/iPhoneMirror) 的 `docs/` 结构组织，集中存放移植架构、链路实施与历史版本资料。
 
 ## 项目与架构
 
@@ -16,6 +16,6 @@
 
 ## 发布与变更记录
 
+- [发布说明索引](releases/README.md)：本移植各 Release 与当前对齐的上游版本入口
 - [当前变更日志](../CHANGELOG.md)：最新版本变更记录（根目录）
-- [v1.1.0 发布说明](releases/v1.1.0.md)：早期鸿蒙版发布说明归档
-- [历史变更日志归档](CHANGELOG-archive.md)
+- [v1.1.0 发布说明归档](releases/v1.1.0.md) · [历史变更日志归档](CHANGELOG-archive.md)
