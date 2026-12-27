@@ -467,7 +467,8 @@ const NAV_TOOLTIP_SHADOW_OFFSET_Y: number = 5;
  * 不给任何"看起来能用"的假门槛（此前的写法是它们在投屏中会变成可点，点完
  * 只往设置面板写一行字，用户白点一场）。
  *
- * 判据是代码事实：'media' 需要录制/推流编码管线 —— 本版仍未接。
+ * ★ 'media'（录制与推流）已移出：录制已接入鸿蒙官方屏幕录制（AVScreenCaptureRecorder），
+ *   点击直接打开「输出设置」窗口；推流与虚拟摄像头在窗口内如实提示尚未实现。
  * 'image'（画面调节）与 'refresh'（刷新画面）是已实现功能，不在此列 ——
  * 它们灰掉只是因为当前还没开始投屏。
  *
@@ -486,7 +487,6 @@ const NAV_TOOLTIP_SHADOW_OFFSET_Y: number = 5;
  *   "真有画面时可用"，不再是"未实现"。
  */
 const NOT_IMPLEMENTED_ACTIONS: string[] = [
-  'media',
 ];
 
 /** 「敬请期待」浮层的停留时长（ms）。够看清、又不至于挡着后续操作。 */
@@ -4479,9 +4479,9 @@ on_nav(key: string): void {
    */
   show_not_implemented(action: string): void {
     if (action === 'media') {
-      this.settingsStatus = t_key('MediaOutputButton') + '：' + '鸿蒙端尚未接入媒体推流后端（上游使用 Media Foundation / FFmpeg）';
-      this.show_coming_soon(t('录制与推流'),
-        '鸿蒙版尚未实现（上游 Windows 走 Media Foundation / FFmpeg 管线）。');
+      this.launch_subwindow((ctx: common.Context): void => {
+        open_media_output_settings(ctx, false);
+      });
     } else {
       this.settingsStatus = t('该功能') + '：' + '鸿蒙版尚未实现此平台后端。';
       this.show_coming_soon('该功能', '鸿蒙版尚未实现。');
@@ -4643,6 +4643,11 @@ on_nav(key: string): void {
       } else {
         this.open_standalone_window();
       }
+    } else if (action === 'media') {
+      // 录制与推流：录制已走官方 AVScreenCaptureRecorder，统一打开「输出设置」窗口操作
+      this.launch_subwindow((ctx: common.Context): void => {
+        open_media_output_settings(ctx, false);
+      });
     } else if (action === 'window_style') {
       // 独立窗口风格（透明度 + 悬停变不透明）。仅在独立窗口已开时才有意义——
       // 它只改那个窗口的观感，没窗口可改时按钮置灰（见 mirroring_panel 的 usable）。
@@ -4801,6 +4806,10 @@ on_nav(key: string): void {
     if (action === 'image') {
       // 已实现（同 run_tool_action 的说明）。
       this.open_image_settings_window();
+    } else if (action === 'media') {
+      this.launch_subwindow((ctx: common.Context): void => {
+        open_media_output_settings(ctx, false);
+      });
     } else if (action === 'bluetooth') {
       this.toggle_bluetooth_control();
     } else if (action === 'window') {

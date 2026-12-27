@@ -157,6 +157,7 @@ import {
   TEXT, MUTED_TEXT, CARD, BORDER, BORDER_SOFT, CONTROL_FILL, PANEL_ALT, DISABLED_OPACITY,
 } from '../../common/Theme';
 import { t, t_key } from '../../common/i18n';
+import { ScreenRecordManager } from '../../common/ScreenRecordManager';
 
 const TAG: string = 'im_media_output';
 const DOMAIN: number = 0x0100;
@@ -393,6 +394,9 @@ struct MediaOutputSettingsWindow {
   // 底部一行
   @State feedbackText: string = '';
   @State canStop: boolean = false;
+  /** 官方屏幕录制会话状态：由 ScreenRecordManager 通过 AppStorage 实时同步。 */
+  @StorageLink('im.screencap.active') recordActive: boolean = false;
+  @StorageLink('im.screencap.status') @Watch('on_screen_rec_status') scRecStatus: string = '';
   // cs 的两个入参镜像
   @State previewOnly: boolean = false;
   @State canRtmp: boolean = false;
@@ -411,6 +415,12 @@ struct MediaOutputSettingsWindow {
     this.capabilitiesText = AppStorage.get<string>(ARG_KEY_CAPABILITIES_TEXT) ?? '';
     this.canStop = AppStorage.get<boolean>(ARG_KEY_CAN_STOP) ?? false;
     this.feedbackText = AppStorage.get<string>(ARG_KEY_STATUS) ?? '';
+    const savedRecStatus: string = AppStorage.get<string>('im.screencap.status') ?? '';
+    if (ScreenRecordManager.isRecording() || savedRecStatus.length > 0) {
+      if (ScreenRecordManager.isRecording() && savedRecStatus.length > 0) {
+        this.feedbackText = savedRecStatus;
+      }
+    }
     this.canRtmp = AppStorage.get<boolean>(ARG_KEY_CAN_RTMP) ?? false;
     this.canSrt = AppStorage.get<boolean>(ARG_KEY_CAN_SRT) ?? false;
     this.canWhip = AppStorage.get<boolean>(ARG_KEY_CAN_WHIP) ?? false;
@@ -519,6 +529,12 @@ struct MediaOutputSettingsWindow {
     }
   }
 
+  private on_screen_rec_status(): void {
+    if (this.scRecStatus.length > 0) {
+      this.feedbackText = this.scRecStatus;
+    }
+  }
+
   /** cs SelectedProtocolSupported()。 */
   private selected_protocol_supported(): boolean {
     if (this.streamProtocolIndex === 0) {
@@ -567,23 +583,34 @@ struct MediaOutputSettingsWindow {
     return true;
   }
 
-  /** cs OnStartRecordingClick。 */
+  /** cs OnStartRecordingClick —— 鸿蒙侧改用官方 AVScreenCaptureRecorder 系统屏幕录制。 */
   private on_start_recording(): void {
+    if (this.previewOnly) {
+      this.feedbackText = '只读预览：不会执行真实输出操作。';
+      return;
+    }
+    if (this.recordActive || ScreenRecordManager.isRecording()) {
+      this.feedbackText = '当前已有屏幕录制正在进行中，请先点击「停止输出」结束当前录制。';
+      return;
+    }
     if (!this.try_read_output_settings(this.recordWidthText, this.recordHeightText,
       this.recordFpsText, this.recordBitrateText)) {
       return;
     }
     const width: number = Number.parseInt(this.recordWidthText.trim(), 10);
     const height: number = Number.parseInt(this.recordHeightText.trim(), 10);
+    const bitrateKbps: number = Number.parseInt(this.recordBitrateText.trim(), 10);
     AppStorage.setOrCreate<number>(OUT_KEY_KIND, KIND_RECORDING);
-    AppStorage.setOrCreate<string>(OUT_KEY_DESTINATION,
-      AppStorage.get<string>(OUT_KEY_OUTPUT_DIRECTORY) ?? '');
+    AppStorage.setOrCreate<string>(OUT_KEY_DESTINATION, this.outputDirectory);
     AppStorage.setOrCreate<number>(OUT_KEY_WIDTH, width);
     AppStorage.setOrCreate<number>(OUT_KEY_HEIGHT, height);
     AppStorage.setOrCreate<number>(OUT_KEY_FPS, Number.parseInt(this.recordFpsText.trim(), 10));
-    AppStorage.setOrCreate<number>(OUT_KEY_BITRATE,
-      Number.parseInt(this.recordBitrateText.trim(), 10));
-    this.feedbackText = REASON_NO_FFMPEG;
+    AppStorage.setOrCreate<number>(OUT_KEY_BITRATE, bitrateKbps);
+    this.feedbackText = '正在打开保存位置选择器，请选择 MP4 视频的保存位置…';
+    const ctx: common.Context = getContext(this) as common.Context;
+    ScreenRecordManager.start(ctx, width, height, bitrateKbps, this.outputDirectory).catch((error: BusinessError): void => {
+      this.feedbackText = `录屏启动异常：${error.message}`;
+    });
   }
 
   /** cs OnStartStreamingClick。 */
@@ -640,12 +667,19 @@ struct MediaOutputSettingsWindow {
   /** cs OnStopClick：StopMediaOutputAsync() 之后还会 PromptToSaveRecordingAsync()。 */
   private on_stop(): void {
     AppStorage.setOrCreate<boolean>(OUT_KEY_STOP_REQUESTED, true);
-    if (!this.canStop) {
-      // Strings: MediaOutputIdle
-      this.feedbackText = '当前没有媒体输出任务。';
+    if (this.recordActive || ScreenRecordManager.isRecording()) {
+      this.feedbackText = '正在停止录制并封装保存 MP4 文件…';
+      ScreenRecordManager.stop().catch((error: BusinessError): void => {
+        this.feedbackText = `停止录制异常：${error.message}`;
+      });
       return;
     }
-    this.feedbackText = REASON_NO_FFMPEG;
+    if (!this.canStop) {
+      // Strings: MediaOutputIdle
+      this.feedbackText = '当前没有正在录制的任务（直播推流暂未实现）。';
+      return;
+    }
+    this.feedbackText = REASON_NO_STREAM;
   }
 
   /**
@@ -754,6 +788,12 @@ struct MediaOutputSettingsWindow {
         .fontSize(12)
         .fontColor(MUTED_TEXT)
         .width('100%');
+
+      Text('使用鸿蒙官方屏幕录制（AVScreenCapture）：开始后先选 MP4 保存文件，再在系统弹窗中勾选 Mirract 窗口（只录投屏画面，推荐）或整个屏幕。保持原始画面比例，可录系统内声音，码率与分辨率参数会传给系统编码器。')
+        .fontSize(11)
+        .fontColor(MUTED_TEXT)
+        .width('100%')
+        .margin({ top: 8 });
 
       // Grid Margin="0,12,0,0"：宽度 / 高度
       Column() {
@@ -1038,7 +1078,7 @@ struct MediaOutputSettingsWindow {
       ToolButton({
         label: t_key('StopMediaOutput'),                 // Strings: StopMediaOutput
         minButtonWidth: 110,
-        actionEnabled: this.canStop,
+        actionEnabled: this.canStop || this.recordActive,
         on_action: (): void => { this.on_stop(); },
       });
     }
