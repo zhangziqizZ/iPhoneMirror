@@ -1,0 +1,28 @@
+# 默认按文本处理并统一 LF 换行（鸿蒙 hvigor/CMake/Python 均按 LF 构建）
+* text=auto eol=lf
+
+# ArkTS / TypeScript / C++ / Python 源码与脚本
+*.ets text eol=lf
+*.ts text eol=lf
+*.js text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.json text eol=lf
+*.json5 text eol=lf
+*.md text eol=lf
+
+# Windows 批处理脚本保持 CRLF 兼容
+*.bat text eol=crlf
+
+# 二进制资源不转换换行
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.svg text eol=lf
+*.so binary
+*.p12 binary
+*.p7b binary
+*.cer binary

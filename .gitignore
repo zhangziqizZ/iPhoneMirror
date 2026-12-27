@@ -7,8 +7,8 @@ entry/.cxx/
 # oh_modules/ 在仓库根与 entry/ 下都可能出现
 /oh_modules/
 entry/oh_modules/
-/hvigor/
-.hvigor/
+# hvigor/ 存放必需的 hvigor-config.json5 配置（需入库）；.hvigor/ 为构建缓存
+/.hvigor/
 *.hap
 *.app
 *.app.ab
@@ -35,9 +35,11 @@ local.properties
 workspace.xml
 
 # ─── 临时 / 编辑器 ───
-# Python 字节码缓存（tools/*.py 运行时产生，曾有一个 .pyc 混进未跟踪文件）
+# Python 字节码缓存与编辑器备份文件
 __pycache__/
 *.pyc
+*.bak
+
 *.log
 *.swp
 *.swo

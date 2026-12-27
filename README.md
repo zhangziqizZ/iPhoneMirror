@@ -53,7 +53,7 @@ Mirract 鸿蒙 PC 版是开源 iPhone / iPad 投屏工具 [Mirract（iPhoneMirro
 
 1. 用数据线连接 iPhone / iPad 与鸿蒙电脑，解锁设备并点击 **信任此电脑**。
 2. 在来源列表选择设备并点击 **开始投屏**。若系统弹出设备信任确认页，请按提示确认。
-3. USB 签名 ACL 已就位；驱动扩展绑定与设备枚举仍在真机复验中，详细状态与排障见 [有线连接实施方案](docs/有线连接实施方案.md)。「文件」入口（iOS AFC）走 usbManager 授权通道，不依赖该受限 ACL。
+3. USB 签名 ACL 已就位；驱动扩展绑定与设备枚举仍在真机复验中，详细状态与排障见 [有线连接实施方案](docs/有线连接实施方案.md)（更多文档索引见 [docs/README.md](docs/README.md)）。「文件」入口（iOS AFC）走 usbManager 授权通道，不依赖该受限 ACL。
 
 ## 功能特性
 
@@ -117,7 +117,9 @@ flowchart LR
 | `entry/src/main/cpp/ohos` | 鸿蒙平台桥接层：USB DDK、解码渲染、音频、蓝牙 HID 等 |
 | `entry/src/main/cpp/types` | NAPI 模块 `libim_core.so` 的类型声明 |
 | `tools` | 许可同步、SPDX 头与 ArkTS 类型自检脚本 |
-| `docs` | [项目简介](docs/项目简介.md)、[移植说明](docs/移植说明.md)、[有线连接实施方案](docs/有线连接实施方案.md) |
+| `AppScope` / `hvigor` | 应用级配置、分层图标与 `hvigor-config.json5` 构建配置 |
+| `tools` | 许可同步、SPDX 头与 ArkTS 类型自检脚本，以及协议/链路诊断探针 |
+| `docs` | 文档目录（完整索引见 [docs/README.md](docs/README.md)）：[项目简介](docs/项目简介.md)、[移植说明](docs/移植说明.md)、[有线连接实施方案](docs/有线连接实施方案.md) |
 
 ## 上游项目与移植说明
 

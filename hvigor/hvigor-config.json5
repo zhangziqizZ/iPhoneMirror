@@ -1,0 +1,19 @@
+{
+  "modelVersion": "5.0.0",
+  "dependencies": {},
+  "execution": {
+    // hvigor build execution configuration
+    "analyze": "normal",  // analyze mode: 'normal' or 'advanced'
+    "parallel": true,     // build sub-projects in parallel
+    "incremental": true,  // build incrementally
+    "daemon": true        // enable hvigor daemon
+  },
+  "logging": {
+    "level": "info",      // log level: 'debug' | 'info' | 'warn' | 'error'
+    "noStackTrace": false // disable stacktrace in logs
+  },
+  "debugging": {
+    "stacktrace": false   // enable stacktrace in log
+  },
+  "nodeOptions": {}       // node args for hvigor, e.g. { "maxOldSpaceSize": 8192 }
+}
