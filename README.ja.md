@@ -1,7 +1,7 @@
 > **セキュリティ警告**　`mirract[.]app` と `iphonemirror[.]cn` は本プロジェクトおよび上流プロジェクトとは無関係です。両サイトからのダウンロードは避けてください。[上流公式リリース](https://github.com/RayrenSX/iPhoneMirror/releases) から取得するか、本リポジトリのソースからビルドしてください。
 
 <p align="center">
-  <img src="entry/src/main/resources/base/media/icon.png" width="96" alt="Mirract アイコン">
+  <img src="docs/images/mirract-icon.png" width="96" alt="Mirract アイコン">
 </p>
 
 <h1 align="center">Mirract</h1>
@@ -24,7 +24,7 @@
 
 <p align="center"><a href="README.en.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong></p>
 
-![Mirract のメイン画面](docs/images/user-guide/mirract-main.jpg)
+![Mirract のメイン画面](docs/images/user-guide/mirract-main.png)
 
 Mirract HarmonyOS 版は、オープンソースの iPhone / iPad ミラーリングツール [Mirract](https://github.com/RayrenSX/iPhoneMirror)（原作者 **RayrenSX**、Windows 版）の **HarmonyOS PC（2in1）向けコミュニティ移植版**です。USB またはローカルネットワークの AirPlay で、映像とシステム音声を HarmonyOS PC に映し出します。独立ウィンドウ、複数デバイスの同時表示、ローカルファイル管理にも対応しています。メディア処理はすべて本機で行われ、クラウド経由の中継はありません。
 

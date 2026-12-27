@@ -1,7 +1,7 @@
 > **安全警告**　`mirract[.]app` 和 `iphonemirror[.]cn` 均非项目官网。请勿从这两个网站下载安装软件。前者提供的 `Mirract.v1.8.5b.zip` 含有高度可疑的 `Mirract.exe`，请勿运行或授予管理员权限。请从 [上游官方发布页](https://github.com/RayrenSX/iPhoneMirror/releases) 获取原版，或从本仓库源码自行构建鸿蒙版。
 
 <p align="center">
-  <img src="entry/src/main/resources/base/media/icon.png" width="96" alt="Mirract 图标">
+  <img src="docs/images/mirract-icon.png" width="96" alt="Mirract 图标">
 </p>
 
 <h1 align="center">Mirract</h1>
@@ -24,7 +24,7 @@
 
 <p align="center"><a href="README.en.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
 
-![Mirract 主窗口](docs/images/user-guide/mirract-main.jpg)
+![Mirract 主窗口](docs/images/user-guide/mirract-main.png)
 
 Mirract 鸿蒙版是开源 iPhone / iPad 投屏工具 [Mirract](https://github.com/RayrenSX/iPhoneMirror)（原作者 **RayrenSX**，Windows 版）的 **HarmonyOS PC（2in1）社区移植版**。用数据线连接，或通过局域网 AirPlay 投屏，让手机画面与系统声音进入鸿蒙电脑；再按需要使用独立窗口、多设备并存和本地文件管理。投屏媒体在本机处理，无云端中转。
 

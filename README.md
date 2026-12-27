@@ -1,7 +1,7 @@
 > **Security warning**　`mirract[.]app` and `iphonemirror[.]cn` are unaffiliated with this project or the upstream project. Avoid downloads from both sites. Use [upstream official releases](https://github.com/RayrenSX/iPhoneMirror/releases) or build this port from source.
 
 <p align="center">
-  <img src="entry/src/main/resources/base/media/icon.png" width="96" alt="Mirract icon">
+  <img src="docs/images/mirract-icon.png" width="96" alt="Mirract icon">
 </p>
 
 <h1 align="center">Mirract</h1>
@@ -24,7 +24,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
 
-![Mirract main window](docs/images/user-guide/mirract-main.jpg)
+![Mirract main window](docs/images/user-guide/mirract-main.png)
 
 This repository is the **HarmonyOS PC (2in1) community port** of Mirract, an open-source iPhone / iPad mirroring tool originally created by [RayrenSX](https://github.com/RayrenSX/iPhoneMirror) for Windows. Connect over USB or local-network AirPlay to bring video and system audio to your HarmonyOS computer, then use independent windows, multi-device sessions, and local file browsing. Mirroring media is processed locally, with no cloud relay.
 
