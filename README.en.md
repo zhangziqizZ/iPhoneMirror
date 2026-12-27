@@ -15,7 +15,7 @@
   <a href="docs/releases/README.md"><img src="https://img.shields.io/badge/version-1.8.6--pre3-2763CA" alt="1.8.6-pre3"></a>
   <img src="https://img.shields.io/badge/platform-HarmonyOS%20PC%20(2in1)-E64646" alt="HarmonyOS PC">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-3DA639.svg" alt="GPL-3.0-only"></a>
-  <img src="https://img.shields.io/badge/QQ-1141902129-12B7F5?logo=qq&amp;logoColor=white" alt="HarmonyOS QQ group 1141902129">
+  <a href="https://qm.qq.com/q/1jgQMaYX2G"><img src="https://img.shields.io/badge/QQ-1141902129-12B7F5?logo=qq&amp;logoColor=white" alt="HarmonyOS QQ group 1141902129"></a>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ This repository is the **HarmonyOS PC (2in1) community port** of Mirract, an ope
 
 Join the **HarmonyOS port QQ group** to share your experience with Mirract on HarmonyOS PC, ask questions, and discuss feature ideas (port-specific issues can also be filed in this repository's Issues).
 
-- **HarmonyOS QQ group**: `1141902129` (search the group number in QQ)
+- [**HarmonyOS QQ group: 1141902129**](https://qm.qq.com/q/1jgQMaYX2G) (click to join, or search the group number in QQ)
 - Upstream Windows community: [QQ group **1050045279**](https://qm.qq.com/q/3mQLkBm7gs) (maintained by original author RayrenSX)
 
 ## Download
@@ -157,7 +157,7 @@ See [docs/项目简介.md](docs/项目简介.md) and [docs/移植说明.md](docs
 
 ## Get involved
 
-Report bugs and suggest features through [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues), or join the HarmonyOS **QQ group 1141902129** (or the upstream [QQ group 1050045279](https://qm.qq.com/q/3mQLkBm7gs)) to discuss the app. Please read [SUPPORT.md](SUPPORT.md) first and include the app version, HarmonyOS / iOS versions, connection type, and reproduction steps. Redact device identifiers (UDID) and personal information from logs.
+Report bugs and suggest features through [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues), or join the HarmonyOS [**QQ group 1141902129**](https://qm.qq.com/q/1jgQMaYX2G) (or the upstream [QQ group 1050045279](https://qm.qq.com/q/3mQLkBm7gs)) to discuss the app. Please read [SUPPORT.md](SUPPORT.md) first and include the app version, HarmonyOS / iOS versions, connection type, and reproduction steps. Redact device identifiers (UDID) and personal information from logs.
 
 Read the [contribution guide](CONTRIBUTING.md) before sending code.
 

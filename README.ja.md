@@ -15,7 +15,7 @@
   <a href="docs/releases/README.md"><img src="https://img.shields.io/badge/version-1.8.6--pre3-2763CA" alt="1.8.6-pre3"></a>
   <img src="https://img.shields.io/badge/platform-HarmonyOS%20PC%20(2in1)-E64646" alt="HarmonyOS PC">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-3DA639.svg" alt="GPL-3.0-only"></a>
-  <img src="https://img.shields.io/badge/QQ-1141902129-12B7F5?logo=qq&amp;logoColor=white" alt="HarmonyOS版 QQグループ 1141902129">
+  <a href="https://qm.qq.com/q/1jgQMaYX2G"><img src="https://img.shields.io/badge/QQ-1141902129-12B7F5?logo=qq&amp;logoColor=white" alt="HarmonyOS版 QQグループ 1141902129"></a>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ Mirract HarmonyOS 版は、オープンソースの iPhone / iPad ミラーリ�
 
 **HarmonyOS 版 QQ グループ**に参加して、HarmonyOS PC での利用体験の共有、質問、機能の提案ができます（HarmonyOS 移植版の不具合は本リポジトリの Issues にも報告できます）。
 
-- **HarmonyOS 版 QQ グループ**：`1141902129`（QQ でグループ番号を検索して参加）
+- [**HarmonyOS 版 QQ グループ：1141902129**](https://qm.qq.com/q/1jgQMaYX2G)（リンクをクリックして参加、または QQ でグループ番号を検索）
 - 上流 Windows 版コミュニティ：[QQ グループ **1050045279**](https://qm.qq.com/q/3mQLkBm7gs)（原作者 RayrenSX が管理）
 
 ## ダウンロード
@@ -160,7 +160,7 @@ flowchart LR
 
 ## プロジェクトへの参加
 
-不具合の報告や機能の提案は本移植リポジトリの [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues) へお願いします。HarmonyOS 版の QQ グループ `1141902129` でも利用体験を共有・相談できます。アプリのバージョン、HarmonyOS / iOS のバージョン、接続方式、再現手順を記載し、[SUPPORT.md](SUPPORT.md) を事前にご確認ください。ログに含まれる UDID や個人情報は伏せてください。
+不具合の報告や機能の提案は本移植リポジトリの [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues) へお願いします。[HarmonyOS 版の QQ グループ 1141902129](https://qm.qq.com/q/1jgQMaYX2G) でも利用体験を共有・相談できます。アプリのバージョン、HarmonyOS / iOS のバージョン、接続方式、再現手順を記載し、[SUPPORT.md](SUPPORT.md) を事前にご確認ください。ログに含まれる UDID や個人情報は伏せてください。
 
 ドキュメントの改善、翻訳、端末互換性の報告、不具合修正からでも参加できます。コードを提出する前に[貢献ガイド](CONTRIBUTING.md)をお読みください。
 

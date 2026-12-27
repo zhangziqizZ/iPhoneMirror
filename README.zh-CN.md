@@ -15,7 +15,7 @@
   <a href="docs/releases/README.md"><img src="https://img.shields.io/badge/version-1.8.6--pre3-2763CA" alt="1.8.6-pre3"></a>
   <img src="https://img.shields.io/badge/platform-HarmonyOS%20PC%20(2in1)-E64646" alt="HarmonyOS PC">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-3DA639.svg" alt="GPL-3.0-only"></a>
-  <img src="https://img.shields.io/badge/QQ-1141902129-12B7F5?logo=qq&amp;logoColor=white" alt="鸿蒙版 QQ群 1141902129">
+  <a href="https://qm.qq.com/q/1jgQMaYX2G"><img src="https://img.shields.io/badge/QQ-1141902129-12B7F5?logo=qq&amp;logoColor=white" alt="鸿蒙版 QQ群 1141902129"></a>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ Mirract 鸿蒙版是开源 iPhone / iPad 投屏工具 [Mirract](https://github.c
 
 欢迎加入 **鸿蒙版 QQ 群**，交流 Mirract 在 HarmonyOS PC 上的使用体验、反馈问题、讨论功能建议（鸿蒙移植问题也可同步到本仓库 Issues 提交）。
 
-- **鸿蒙版 QQ 群**：`1141902129`（在 QQ 中搜索群号加入）
+- [**鸿蒙版 QQ 群：1141902129**](https://qm.qq.com/q/1jgQMaYX2G)（点击链接一键加群，或在 QQ 中搜索群号加入）
 - 上游 Windows 原版社区：[QQ群 **1050045279**](https://qm.qq.com/q/3mQLkBm7gs)（原作者 RayrenSX 维护）
 
 ## 下载
@@ -162,7 +162,7 @@ flowchart LR
 
 ## 参与项目
 
-欢迎通过本移植仓库的 [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues) 反馈鸿蒙版问题和提出建议，也可以加入鸿蒙版 **QQ群 1141902129** 或上游 [QQ群 1050045279](https://qm.qq.com/q/3mQLkBm7gs) 交流体验。反馈前请先阅读 [SUPPORT.md](SUPPORT.md)，并附上应用版本、鸿蒙 / iOS 系统版本、连接方式和复现步骤；日志中的设备标识（UDID）与个人信息请先脱敏。
+欢迎通过本移植仓库的 [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues) 反馈鸿蒙版问题和提出建议，也可以加入鸿蒙版 [**QQ群 1141902129**](https://qm.qq.com/q/1jgQMaYX2G) 或上游 [QQ群 1050045279](https://qm.qq.com/q/3mQLkBm7gs) 交流体验。反馈前请先阅读 [SUPPORT.md](SUPPORT.md)，并附上应用版本、鸿蒙 / iOS 系统版本、连接方式和复现步骤；日志中的设备标识（UDID）与个人信息请先脱敏。
 
 贡献可以从改进文档、多语言翻译、报告设备兼容性或修复一个具体问题开始。提交代码前请阅读[贡献指南](CONTRIBUTING.md)。
 
