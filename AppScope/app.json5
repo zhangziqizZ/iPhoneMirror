@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.zhangziqizz.iphonemirror",
+    "bundleName": "com.fantasyzzq.iphonemirror",
     "vendor": "FantasyZZQ",
     "description": "$string:app_description",
     "versionCode": 1008006,
