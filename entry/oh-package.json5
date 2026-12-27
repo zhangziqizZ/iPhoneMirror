@@ -1,7 +1,7 @@
 {
   "name": "entry",
   "version": "1.1.0",
-  "description": "iPhoneMirror 鸿蒙 PC 投屏主模块",
+  "description": "Mirract 鸿蒙 PC 主模块（USB / AirPlay 投屏与设备管理）",
   "main": "",
   "author": "FantasyZZQ",
   "license": "GPL-3.0-only",

@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "Mirract 鸿蒙 PC 投屏模块"
+      "value": "Mirract 鸿蒙 PC 主模块（USB / AirPlay 投屏与设备管理）"
     },
     {
       "name": "EntryAbility_desc",
