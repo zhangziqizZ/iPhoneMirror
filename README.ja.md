@@ -160,7 +160,7 @@ flowchart LR
 
 ## プロジェクトへの参加
 
-不具合の報告や機能の提案は本移植リポジトリの [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues) へお願いします。アプリのバージョン、HarmonyOS / iOS のバージョン、接続方式、再現手順を記載し、[SUPPORT.md](SUPPORT.md) を事前にご確認ください。ログに含まれる UDID や個人情報は伏せてください。
+不具合の報告や機能の提案は本移植リポジトリの [GitHub Issues](https://github.com/zhangziqizZ/iPhoneMirror/issues) へお願いします。HarmonyOS 版の QQ グループ `1141902129` でも利用体験を共有・相談できます。アプリのバージョン、HarmonyOS / iOS のバージョン、接続方式、再現手順を記載し、[SUPPORT.md](SUPPORT.md) を事前にご確認ください。ログに含まれる UDID や個人情報は伏せてください。
 
 ドキュメントの改善、翻訳、端末互換性の報告、不具合修正からでも参加できます。コードを提出する前に[貢献ガイド](CONTRIBUTING.md)をお読みください。
 
