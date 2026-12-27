@@ -44,7 +44,7 @@ Mirract HarmonyOS 版は、オープンソースの iPhone / iPad ミラーリ�
 | **過去のビルド済み**<br>[1.1.0](https://github.com/zhangziqizZ/iPhoneMirror/releases/tag/v1.1.0) | **[未署名 HAP をダウンロード](https://github.com/zhangziqizZ/iPhoneMirror/releases/download/v1.1.0/entry-default-unsigned.hap)** | 8.7 MiB<br>未署名ビルド | [リリースノート](docs/releases/v1.1.0.md) |
 
 - **ビルド済みパッケージは未署名** — GitHub Releases の `entry-default-unsigned.hap` は未署名のため、端末にインストールする前に `ohos.permission.ACCESS_DDK_USB`（ACL）を含む独自の証明書とプロファイルで再署名が必要です。
-- **推奨：ソースから署名済みパッケージをビルド** — 同梱の [`build-profile.json5`](build-profile.json5) の `signingConfigs`（USB ACL 入り）を使ってビルドすると、**`entry-default-signed.hap` が直接インストール可能な署名済み状態**で生成され、`9568289` エラーを回避できます。詳しくは[ソースからビルド](#ソースからビルド)を参照してください。
+- **推奨：ソースから署名済みパッケージをビルド** — 公開リポジトリには個人の署名情報は含まれていないため、[ソースからビルド](#ソースからビルド)の案内に従ってご自身の署名材料（USB ACL 入り）を設定してビルドすると、直接インストール可能な **`entry-default-signed.hap`** が生成され、`9568289` エラーを回避できます。詳しくは[ソースからビルド](#ソースからビルド)を参照してください。
 - **バージョン表記について** — HarmonyOS の `versionName` は数字とドットのみ許可されるため、パッケージ内は `1.8.6`（`versionCode` `1008006`）とし、アプリ内のバッジと「このアプリ」画面では上流と同じ **`v1.8.6-pre3`** を表示します。
 
 [すべてのリリース](https://github.com/zhangziqizZ/iPhoneMirror/releases) · [上流リリース](https://github.com/RayrenSX/iPhoneMirror/releases) · [変更履歴](CHANGELOG.md)
@@ -110,7 +110,7 @@ Mirract HarmonyOS 版は、オープンソースの iPhone / iPad ミラーリ�
 **DevEco Studio または Command Line Tools** 環境を用意します：
 
 - HarmonyOS SDK（`openharmony` と `hms` の両方の ETS 宣言を含むこと）と、対応する Node、`hvigorw` ツールチェーン。
-- リポジトリの [`build-profile.json5`](build-profile.json5) にある `signingConfigs` をそのまま使います（USB の `ACCESS_DDK_USB` ACL を含む `.p7b` プロファイルと証明書を参照）。
+- **署名について**：個人の証明書やパスワードの漏洩を防ぐため、公開リポジトリの [`build-profile.json5`](build-profile.json5) では `signingConfigs` を空にしています。そのため以下のコマンドだけでは**未署名 HAP** が生成されます。実機へインストールし、USB 有線ミラーリング（`ohos.permission.ACCESS_DDK_USB` ACL）を使うには、ご自身の証明書と USB ACL 対応の `.p7b` プロファイルを DevEco Studio の署名設定で構成し（**公開リポジトリへの再コミットは避けてください**）、ビルドして `entry-default-signed.hap` を生成してください。
 
 ターミナルで実行します：
 

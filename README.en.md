@@ -44,7 +44,7 @@ Join the upstream community QQ group to share your experience, ask questions, an
 | **Previous prebuilt**<br>[1.1.0](https://github.com/zhangziqizZ/iPhoneMirror/releases/tag/v1.1.0) | **[Download unsigned HAP](https://github.com/zhangziqizZ/iPhoneMirror/releases/download/v1.1.0/entry-default-unsigned.hap)** | 8.7 MiB<br>unsigned build | [Release notes](docs/releases/v1.1.0.md) |
 
 - **Unsigned prebuilt HAPs** — The GitHub Release assets above are `entry-default-unsigned.hap` packages. You must re-sign them with your own signing certificate and provisioning profile (including the `ohos.permission.ACCESS_DDK_USB` ACL) before installing on a device.
-- **Recommended: signed local build** — Cloning and building from source with the included `signingConfigs` in `build-profile.json5` produces a **signed** `entry-default-signed.hap` that already carries the USB ACL and installs directly without error `9568289`. See [Build from source](#build-from-source).
+- **Recommended: signed local build** — For a **signed** `entry-default-signed.hap` that carries the USB ACL and installs directly without error `9568289`, configure your own signing material locally (see [Build from source](#build-from-source)). See [Build from source](#build-from-source).
 - **Version numbering** — HarmonyOS `versionName` only allows digits and dots, so the package version is `1.8.6` (`versionCode` `1008006`), while the in-app version badge and About page display **`v1.8.6-pre3`** to match upstream.
 
 [All releases](https://github.com/zhangziqizZ/iPhoneMirror/releases) · [Upstream releases](https://github.com/RayrenSX/iPhoneMirror/releases) · [Changelog](CHANGELOG.md)
@@ -109,7 +109,7 @@ Mirroring and control are configured separately. **A working mirror does not gua
 
 ## Build from source
 
-Prepare a **HarmonyOS PC / command-line** development environment with **DevEco Studio or Command Line Tools** (HarmonyOS SDK including both `openharmony` and `hms` ETS declarations, Node, and hvigor). Keep the `signingConfigs` in [`build-profile.json5`](build-profile.json5) pointing to a valid signing material and `.p7b` profile that includes the `ohos.permission.ACCESS_DDK_USB` ACL:
+Prepare a **HarmonyOS PC / command-line** development environment with **DevEco Studio or Command Line Tools** (HarmonyOS SDK including both `openharmony` and `hms` ETS declarations, Node, and hvigor). For privacy, the public repository leaves `signingConfigs` empty in [`build-profile.json5`](build-profile.json5), so the command below builds an **unsigned HAP**. To install on a real device (especially for USB mirroring with `ohos.permission.ACCESS_DDK_USB` ACL), configure **your own signing certificate and ACL-enabled `.p7b` profile** in DevEco Studio or in `build-profile.json5` locally (do not commit them), then rebuild:
 
 ```sh
 git clone https://github.com/zhangziqizZ/iPhoneMirror.git

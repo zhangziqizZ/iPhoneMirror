@@ -44,7 +44,7 @@ Mirract 鸿蒙版是开源 iPhone / iPad 投屏工具 [Mirract](https://github.c
 | **较早预编译**<br>[1.1.0](https://github.com/zhangziqizZ/iPhoneMirror/releases/tag/v1.1.0) | **[下载未签名 HAP](https://github.com/zhangziqizZ/iPhoneMirror/releases/download/v1.1.0/entry-default-unsigned.hap)** | 8.7 MiB<br>未签名构建 | [发布说明](docs/releases/v1.1.0.md) |
 
 - **预编译包为未签名包** — Releases 附件为 `entry-default-unsigned.hap`，必须自行用带 `ohos.permission.ACCESS_DDK_USB` 权限（ACL）的证书与 profile 重新签名后才能安装到真机。
-- **推荐：从源码直接构建带签名包** — 克隆源码后使用仓库 [`build-profile.json5`](build-profile.json5) 已配置的签名材料（含 USB ACL），构建出的 **`entry-default-signed.hap` 可直接安装**，不会触发 `9568289` 报错，详见[从源码构建](#从源码构建)。
+- **推荐：从源码直接构建带签名包** — 克隆源码后按[从源码构建](#从源码构建)说明配置你本人的签名材料（含 USB ACL），即可生成可直接安装、不触发 `9568289` 报错的 **`entry-default-signed.hap`**（公开仓库本身不含个人签名材料）。
 - **版本号说明** — 鸿蒙 `versionName` 规范仅允许数字和点，因此包内版本号为 `1.8.6`（`versionCode` `1008006`），应用内版本胶囊与关于页同步显示 **`v1.8.6-pre3`** 与上游保持一致。
 
 [全部版本](https://github.com/zhangziqizZ/iPhoneMirror/releases) · [上游发布页](https://github.com/RayrenSX/iPhoneMirror/releases) · [版本记录](CHANGELOG.md)
@@ -112,7 +112,7 @@ Mirract 鸿蒙版是开源 iPhone / iPad 投屏工具 [Mirract](https://github.c
 在 **DevEco Studio 或 Command Line Tools** 环境上准备：
 
 - HarmonyOS SDK（需包含 `openharmony` 与 `hms` 的 ETS 声明），以及对应的 Node 与 `hvigorw` 工具链。
-- 保留仓库 [`build-profile.json5`](build-profile.json5) 中的 `signingConfigs`（已指向包含 USB `ACCESS_DDK_USB` ACL 的签名 `.p7b` profile 与证书），以保留有线投屏的 USB 权限签名。
+- **签名说明**：为避免泄露个人证书与密码，公开仓库中的 [`build-profile.json5`](build-profile.json5) 已将 `signingConfigs` 留空，直接执行下方命令生成的是**未签名 HAP**（适合编译验证）。若要安装到真机并启用 USB 有线投屏（`ohos.permission.ACCESS_DDK_USB` ACL），请使用你自己的开发者证书与带 USB ACL 的 `.p7b` profile 在 DevEco Studio「项目结构 → 签名配置」中配置签名（**请勿把含密码与个人路径的配置提交回公开仓库**），再执行构建生成 `entry-default-signed.hap`。
 
 在终端中执行：
 
