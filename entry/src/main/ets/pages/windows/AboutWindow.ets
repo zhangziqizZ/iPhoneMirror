@@ -206,6 +206,7 @@ export const SETTINGS_KEY_NOTIFY_PRERELEASE: string = 'im.updateSettings.notifyP
 const GITHUB_REPO_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror';
 // 上游原项目地址（仅用于关于页新增的上游署名信息，不影响用户原有按钮与链接）
 const UPSTREAM_PROJECT_URL: string = 'https://github.com/RayrenSX/iPhoneMirror';
+const GITEE_REPO_URL: string = 'https://gitee.com/ZhangziqizZ/iPhoneMirror';
 const GITHUB_RELEASES_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror/releases';
 const GITHUB_LICENSE_URL: string = 'https://github.com/zhangziqizZ/iPhoneMirror/blob/main/LICENSE';
 
@@ -1068,6 +1069,21 @@ struct AboutWindow {
                 .layoutWeight(1)
                 .copyOption(CopyOptions.LocalDevice)
                 .onClick((): void => { open_url(UPSTREAM_PROJECT_URL); });
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .margin({ bottom: 8 });
+
+            Row() {
+              Text('Gitee 仓库：')
+                .fontSize(12)
+                .fontColor(DARK.MUTED_TEXT);
+              Text(GITEE_REPO_URL)
+                .fontSize(12)
+                .fontColor(ACCENT)
+                .layoutWeight(1)
+                .copyOption(CopyOptions.LocalDevice)
+                .onClick((): void => { open_url(GITEE_REPO_URL); });
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
