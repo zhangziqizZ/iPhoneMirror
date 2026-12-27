@@ -1,5 +1,33 @@
 # 更新日志
 
+## 1.8.6（对齐上游 v1.8.6-pre3 · 2026-12-27）
+
+### 上游同步与 UI 对齐
+
+- **协议栈与解码核心**：`entry/src/main/cpp/Core` 整棵同步上游 `v1.8.6-pre3`（109 个文件 sha256 逐字节一致）。
+- **界面与文案**：主窗口、投屏/反控/应用设置抽屉、设备管理（DeviceHubPanel）、关于页与独立子窗口 UI 对齐 Windows 原版（`MainWindow.xaml`），界面文案与 6 语词典逐键对应上游；设置与关于页签下划线样式改为官方 `SegmentButton` 胶囊滑块；移除自加调试卡片、版本更新功能与光晕/液态玻璃风格元素（保留原版跳转 Releases）。
+- **品牌与署名**：主标题保留原版 `Mirract`，主界面副标题改为 `HarmonyPC USB 低延迟与 AirPlay 无线投屏`（6 语同步）；HarmonyOS 应用开发者（`vendor`）设为 `FantasyZZQ`；关于页保留本仓库原有 GitHub / Releases / License 链接，并单独列出上游作者 `RayrenSX` 与上游项目地址 `https://github.com/RayrenSX/iPhoneMirror`。
+- **图标**：应用图标改为标准鸿蒙分层图标（`app_icon.json` + 背景层 + 前景层），前景去除内嵌白圆角底板后纯图案放大居中铺满安全区，`EntryAbility` 改挂 `$media:app_icon`。
+
+### 窗口与交互
+
+- 去除华为系统窗口三键，保留原版自绘最小化 / 最大化还原 / 关闭三键；最大化铺满工作区但保留任务栏（非全屏），放大后按钮切换为还原图标。
+- 最小窗口尺寸限制按上游 `MainWindow.xaml` 修正为 480×700vp（受屏幕工作区 85% 上限夹取保护）。
+- 修复「无线控制」Fluent 图标（`Wifi120`）SVG 路径坐标越界导致的乱线显示问题。
+
+### 设置实时同步与稳定性修复
+
+- 修复语言下拉显示下标与内部档位下标混用导致「选日语显示成西班牙语」的问题。
+- 设置项持久化改为同步 `putSync` + `flushSync` 立即落盘并增加首帧只读一次保护，开关勾选改为单一点击入口，修复「切换浅色/深色模式后设置被旧值覆盖、副标题被关闭」与部分设置改动不同步的问题；补齐鼠标反转、隐藏应用、日志跟随等开关的持久化。
+- 修复设置抽屉切换语言后当前页文本不实时刷新（需手动切页签才变）的问题。
+- 治理界面运行卡顿与投屏延迟（主线程阻塞与重渲染放大治理），修复 AirPlay 未产出像素的解码与收包链路问题。
+
+### 工程与仓库治理
+
+- `versionName` 改为符合鸿蒙官方 schema 的 `1.8.6`（界面仍显示 `v1.8.6-pre3`），消除 DevEco Studio 项目结构中的版本号正则报错。
+- 补齐自有源文件 SPDX `GPL-3.0-only` 许可头；从 Git 索引清理历史遗留 `__pycache__` 字节码缓存（不删除本机文件），补全 `.gitignore` 对 `build_tmp/`、`.codeartsdoer/` 等目录的忽略。
+- 修复 `tools/check_arkts_types.py` 默认误选旧版 homebrew SDK 导致 `uiMaterial` / `statusBarManager` 误报的问题：优先定位新版 `commandline-tools` SDK，并自动合并 `openharmony` 与 `hms` 的类型声明视图（实测 0 个错误）。
+
 ## 1.1.2（2026-11-07）
 
 ### 🐛 修复：AirPlay 应答已发出、iPhone 仍搜不到（2026-12-09）

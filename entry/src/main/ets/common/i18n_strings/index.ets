@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 import { STRINGS_ZH_CN } from './zh_CN';
 import { STRINGS_ZH_HK } from './zh_HK';
 import { STRINGS_ZH_TW } from './zh_TW';

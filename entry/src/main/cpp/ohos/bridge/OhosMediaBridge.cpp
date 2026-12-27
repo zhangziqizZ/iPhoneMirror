@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 #include "Media/MediaFoundationDecoder.h"
 #include "Media/BundledH264Decoder.h"
 #include "OhosVideoDecoder.h"

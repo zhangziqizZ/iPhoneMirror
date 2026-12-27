@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 #include "Renderer/D3D11PreviewRenderer.h"
 #include "Renderer/FrameGenerator.h"
 #include "OhosPreviewRenderer.h"

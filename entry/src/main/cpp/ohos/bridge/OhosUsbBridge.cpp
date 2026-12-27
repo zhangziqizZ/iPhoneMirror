@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 #include "Transport/LibUsb0Transport.h"
 
 namespace iPhoneMirror::transport {

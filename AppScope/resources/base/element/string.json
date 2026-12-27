@@ -3,6 +3,10 @@
     {
       "name": "app_name",
       "value": "Mirract"
+    },
+    {
+      "name": "app_description",
+      "value": "Mirract 鸿蒙 PC 版：iPhone/iPad USB 与 AirPlay 无线投屏"
     }
   ]
 }

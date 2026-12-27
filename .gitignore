@@ -69,3 +69,7 @@ Makefile
 # 用户机器的临时报告（开发者有时会临时 grep -E 写文件）
 /tmp/
 *.local
+
+# CodeArts Doer / 本地构建临时目录
+.codeartsdoer/
+build_tmp/

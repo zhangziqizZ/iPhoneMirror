@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 // Pure color/layout functions verbatim from upstream MediaFoundationDecoder.cpp
 #include "Media/MediaFoundationDecoder.h"
 #include "Media/H264.h"

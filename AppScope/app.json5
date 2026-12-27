@@ -2,6 +2,7 @@
   "app": {
     "bundleName": "com.rayrensx.iphonemirror",
     "vendor": "FantasyZZQ",
+    "description": "$string:app_description",
     "versionCode": 1008006,
     "versionName": "1.8.6",
     "icon": "$media:app_icon",

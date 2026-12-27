@@ -13,6 +13,14 @@ USB 有线采集与 AirPlay 无线接收同在一套界面里，低延迟、不�
 详细功能与代码结构见 [`docs/项目简介.md`](docs/项目简介.md) 与
 [`docs/移植说明.md`](docs/移植说明.md)。
 
+## 上游对齐与版本说明
+
+- **上游项目**：[RayrenSX/iPhoneMirror](https://github.com/RayrenSX/iPhoneMirror)（原作者 **RayrenSX**，GPL-3.0）
+- **当前对齐上游版本**：`v1.8.6-pre3`（`entry/src/main/cpp/Core` 共 109 个文件与上游逐字节一致）
+- **本移植仓库**：[zhangziqizZ/iPhoneMirror](https://github.com/zhangziqizZ/iPhoneMirror) · HarmonyOS 应用开发者（`vendor`）：**FantasyZZQ**
+- **版本号说明**：鸿蒙 `app.json5` 的 `versionName` 规范仅允许数字和点，包内版本号记为 **`1.8.6`**（`versionCode` 为 `1008006`）；应用界面内的版本胶囊与关于页同步显示上游版本标识 **`v1.8.6-pre3`**。
+
+
 ## ⚠ 请先读：当前版本的功能成熟度
 
 本版本请把 **「AirPlay 无线接收 / USB 有线投屏 / 音频」当作主要功能**。
@@ -44,7 +52,7 @@ USB 有线采集与 AirPlay 无线接收同在一套界面里，低延迟、不�
 - ✅ 应用内文件资源管理器（iOS AFC，有线）—— 侧边栏「文件」入口，走 usbManager 授权通道，不需要受限权限
 - 🚧 USB 有线投屏（画面采集，iPhone/iPad，Lightning 与 USB-C）—— **签名 ACL 已就位、HAP 可安装**；驱动绑定与真机链路仍在复验，见上方「请先读」
 - ✅ AirPlay 无线接收（局域网内 iPhone 屏幕镜像）
-- ✅ D3D11/EGL 预览渲染、多设备并存
+- ✅ EGL/GLES 预览渲染、多设备并存
 - 🧪 蓝牙反控鼠标（鼠标放到投屏画面上即可操控 iPhone）—— **开发者预览，仍在实现阶段，不保证可用**。iOS 18+ 用户另须开「辅助触控」+ 在系统蓝牙设置里配对，详见 [SUPPORT.md](SUPPORT.md)
 - ⛔ 有线反控（上游靠外部 Python 桥走 usbmux + DDI；本工程不包含）
 
@@ -62,6 +70,9 @@ USB 有线采集与 AirPlay 无线接收同在一套界面里，低延迟、不�
 ## 给开发者的参与方式
 
 - **想贡献代码请看** [**CONTRIBUTING.md**](CONTRIBUTING.md) — 含构建步骤、两条自检脚本、提 PR 前的硬规则
+- **命令行快速构建签名 HAP**（需已配置工具链与签名材料）：
+  `sh hvigorw assembleHap --mode module -p product=default`
+  产物位于 `entry/build/default/outputs/default/entry-default-signed.hap`
 - **了解工程整体策略** — [`docs/移植说明.md`](docs/移植说明.md)（面向维护者）
 
 ## 安全与社区

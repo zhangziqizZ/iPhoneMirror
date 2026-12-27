@@ -61,26 +61,76 @@ def find_node() -> str | None:
 
 
 def find_sdk() -> Path | None:
-    """定位 SDK 根：含 ets/build-tools/ets-loader/node_modules/typescript。"""
-    env = os.environ.get("OHOS_SDK")
-    if env:
-        p = Path(env)
-        if (p / "ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js").exists():
-            return p
+    """定位 SDK 根：含 ets/build-tools/ets-loader/node_modules/typescript。
 
-    roots = [
+    优先使用新版 DevEco commandline-tools（同时含 API 23+ uiMaterial 与 HMS 状态栏 Kit），
+    避免误选 ~/.harmonybrew 中缺新 API 的旧版 SDK；当 openharmony 与 hms 声明分离时，
+    在临时目录构建软链接合并视图供 tsconfig 同时解析。
+    """
+    def _merge_hms(openharmony_root: Path) -> Path:
+        hms_root = openharmony_root.parent / "hms"
+        if not (hms_root / "ets").is_dir():
+            return openharmony_root
+        import hashlib as _hashlib
+        tag = _hashlib.md5(str(openharmony_root.resolve()).encode("utf-8")).hexdigest()[:10]
+        comb = Path(os.environ.get("XDG_CACHE_HOME") or (str(Path.home()) + "/.cache")) / f"iphonemirror_sdk_merged_{tag}"
+        marker = comb / "ets" / "kits" / "@kit.DeskTopExtensionKit.d.ts"
+        if marker.exists():
+            return comb
+        try:
+            if comb.exists():
+                shutil.rmtree(comb)
+            comb.mkdir(parents=True, exist_ok=True)
+
+            def _link_merge(src: Path, dst: Path) -> None:
+                dst.mkdir(parents=True, exist_ok=True)
+                for entry in src.iterdir():
+                    s = entry
+                    d = dst / entry.name
+                    if s.is_dir() and not s.is_symlink():
+                        if d.exists() and not d.is_dir():
+                            d.unlink()
+                        _link_merge(s, d)
+                    elif not d.exists():
+                        os.symlink(str(s), str(d))
+
+            _link_merge(openharmony_root / "ets", comb / "ets")
+            _link_merge(hms_root / "ets", comb / "ets")
+            return comb
+        except Exception:
+            return openharmony_root
+
+    def _valid(p: Path) -> bool:
+        return (p / "ets" / "build-tools" / "ets-loader" / "node_modules" / "typescript").is_dir()
+
+    env = os.environ.get("OHOS_SDK")
+    if env and _valid(Path(env)):
+        p = Path(env)
+        return _merge_hms(p) if p.name == "openharmony" else p
+
+    cli_roots: list[Path] = []
+    for base in (Path.home() / "usr/local/commandline-tools", Path("/usr/local/commandline-tools")):
+        if base.is_dir():
+            entries = [d for d in base.iterdir() if d.name != "current" and not d.is_symlink()]
+            entries = sorted(entries, reverse=True)
+            cli_roots.extend(d / "sdk/default/openharmony" for d in entries)
+    for cand in cli_roots:
+        if _valid(cand):
+            return _merge_hms(cand)
+
+    for cand in [
         Path.home() / ".harmonybrew" / "Cellar" / "ohos-sdk",
         Path.home() / "Library" / "OpenHarmony" / "Sdk",
         Path("/opt") / "ohos-sdk",
-    ]
-    for root in roots:
-        if not root.is_dir():
-            continue
-        cands = sorted([p for p in root.iterdir() if p.is_dir()], reverse=True) + [root]
-        for c in cands:
-            if (c / "ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js").exists():
-                return c
+    ]:
+        if _valid(cand):
+            return cand
+        if cand.is_dir():
+            for sub in sorted(cand.iterdir(), reverse=True):
+                if _valid(sub):
+                    return sub
     return None
+
 
 
 def collect_source_files(project: Path) -> list[str]:
@@ -133,6 +183,7 @@ def arkts_global_decls(sdk: Path) -> list[str]:
 def build_tsconfig(project: Path, sdk: Path, src_files: list[str]) -> dict:
     paths = {
         "@ohos.*": [str(sdk / "ets/api/@ohos.*")],
+        "@hms.*": [str(sdk / "ets/api/@hms.*")],
         "@kit.*": [str(sdk / "ets/kits/@kit.*")],
     }
     napi = napi_types_entry(project)

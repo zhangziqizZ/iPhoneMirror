@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
 #include "Audio/WasapiRenderer.h"
 #include <algorithm>
 #include <cmath>
