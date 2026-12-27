@@ -124,15 +124,15 @@ export class ScreenRecordManager {
         hilog.warn(DOMAIN, TAG, 'setMicEnabled(false) failed: %{public}s', (e as BusinessError).message);
       }
       try {
-        // 系统弹窗同时提供「窗口」与「屏幕（全屏）」选项（默认值即 SCREEN_AND_WINDOW）
-        await recorder.setPickerMode(media.PickerMode.SCREEN_AND_WINDOW);
+        // 仅列出应用窗口（不显示「整个屏幕」选项），用户勾选 Mirract 窗口后即只录制 Mirract 应用画面
+        await recorder.setPickerMode(media.PickerMode.WINDOW_ONLY);
       } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'setPickerMode ignored on this device: %{public}s', (e as BusinessError).message);
+        hilog.warn(DOMAIN, TAG, 'setPickerMode(WINDOW_ONLY) ignored on this device: %{public}s', (e as BusinessError).message);
       }
 
       ScreenRecordManager.cleaning = false;
       ScreenRecordManager.set_active(true);
-      ScreenRecordManager.set_status('请在系统录屏弹窗中选择 Mirract 投屏窗口（推荐）或整个屏幕，同意后即开始录制。');
+      ScreenRecordManager.set_status('请在系统弹窗中勾选 Mirract 窗口并确认，只录制 Mirract 应用画面（不录其它应用）。');
       await recorder.startRecording();
     } catch (err) {
       const e: BusinessError = err as BusinessError;

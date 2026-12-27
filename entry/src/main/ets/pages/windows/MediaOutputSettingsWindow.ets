@@ -789,7 +789,7 @@ struct MediaOutputSettingsWindow {
         .fontColor(MUTED_TEXT)
         .width('100%');
 
-      Text('使用鸿蒙官方屏幕录制（AVScreenCapture）：开始后先选 MP4 保存文件，再在系统弹窗中勾选 Mirract 窗口（只录投屏画面，推荐）或整个屏幕。保持原始画面比例，可录系统内声音，码率与分辨率参数会传给系统编码器。')
+      Text('使用鸿蒙官方屏幕录制（AVScreenCapture）：开始后先选 MP4 保存文件，再在系统弹窗中勾选 Mirract 投屏窗口（弹窗只列出应用窗口、不显示整个屏幕；选中后只录 Mirract 画面，其它应用不会入镜）。保持原始画面比例，可录系统内声音，码率与分辨率参数会传给系统编码器。')
         .fontSize(11)
         .fontColor(MUTED_TEXT)
         .width('100%')
