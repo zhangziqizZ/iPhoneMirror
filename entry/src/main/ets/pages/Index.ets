@@ -3662,12 +3662,17 @@ private is_nav_active(key: string): boolean {
    * 与上游 MainWindow.OnMaximizeClick 一致 —— 放大占满工作区但保留任务栏/Dock（不是全屏），
    * 放大后再次点击（或点缩小窗口图标）恢复放大前的浮动窗口尺寸与位置。
    */
-  /** 读取 app.json5 的 versionName，与 Windows 原版版本号保持一致（和关于页同源）。 */
+  /**
+   * 版本胶囊与 Windows 同步显示 v1.8.6-pre3。
+   * 注：鸿蒙 app.json5 的 versionName 规范只允许数字和点（不允许 '-' 后缀），
+   * 因此包内 versionName 记为 1.8.6，界面展示时补回上游预发布标识 -pre3。
+   */
   private load_app_version_label(): void {
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION)
       .then((info: bundleManager.BundleInfo): void => {
         if (info.versionName.length > 0) {
-          this.appVersionLabel = 'v' + info.versionName;
+          const vn: string = info.versionName;
+          this.appVersionLabel = 'v' + vn + (vn.indexOf('-') >= 0 ? '' : '-pre3');
         }
       })
       .catch((): void => {});

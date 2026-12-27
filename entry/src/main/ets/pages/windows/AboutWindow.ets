@@ -808,7 +808,8 @@ struct AboutWindow {
       bundleManager.getBundleInfoForSelf(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION)
         .then((info: bundleManager.BundleInfo): void => {
-          this.versionText = 'v' + info.versionName;
+          const vn: string = info.versionName;
+          this.versionText = 'v' + vn + (vn.indexOf('-') >= 0 ? '' : '-pre3');
         })
         .catch((error: BusinessError): void => {
           const failure: BusinessError = error as BusinessError;
